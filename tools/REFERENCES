@@ -1,0 +1,4 @@
+# tools/REFERENCES - the C references: directory, release tarball, Gentoo ebuild (CATEGORY/PF)
+polkit       polkit-128.tar.gz           sys-auth/polkit-128-r1
+Linux-PAM    Linux-PAM-1.7.4.tar.xz      sys-libs/pam-1.7.4
+libutempter  libutempter-1.2.1.tar.gz    sys-libs/libutempter-1.2.1

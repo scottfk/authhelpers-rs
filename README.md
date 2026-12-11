@@ -1,0 +1,145 @@
+# authhelpers-rs
+
+Drop-in ports, in Rust, of four small privileged helpers that sit behind
+authentication prompts and login records:
+
+| Program | From | Installed as | What it does |
+|---|---|---|---|
+| `pkexec` | [polkit](https://github.com/polkit-org/polkit) 128 | setuid root | Runs a program as another user (root by default) once polkit allows it, asking for authentication if the rules say so. |
+| `polkit-agent-helper-1` | polkit 128 | setuid root | Runs the PAM conversation for a polkit authentication agent (KDE's dialog, or `pkexec`'s own text agent) and tells polkitd whether it succeeded. |
+| `unix_chkpwd` | [Linux-PAM](https://github.com/linux-pam/linux-pam) 1.7.4 | setgid `shadow` | Checks a password against `/etc/shadow` for `pam_unix` when the caller can't read `/etc/shadow` itself (a screen locker, for one). |
+| `utempter` | [libutempter](https://github.com/altlinux/libutempter) 1.2.1 | setgid `utmp` | Adds and removes a terminal's entry in `utmp` and `wtmp` for terminal emulators. |
+
+Currently just something fun for me to tinker with in Claude, and the follow-on to
+[rng-tools-rs](https://github.com/scottfk/rng-tools-rs),
+[chrony-rs](https://github.com/scottfk/chrony-rs) and the ports before them.
+
+Any local user can run all four, and they cross a privilege boundary with input that
+user controls: the command line, the environment, file descriptors, and what they
+write to the helper's stdin. That, and their size (about 1,800 lines of C between
+them), makes them a good fit for a strict-compatibility port.
+
+## Goals
+
+- **Drop-in compatible with Gentoo's builds** (`sys-auth/polkit-128-r1`,
+  `sys-libs/pam-1.7.4`, `sys-libs/libutempter-1.2.1`) as built for hydra: the same
+  command lines, environment handling, messages, exit statuses, syslog text, PAM
+  calls, D-Bus requests to polkitd, and `utmp`/`wtmp` records. Upstream quirks are
+  reproduced on purpose and listed in QUIRKS.md. Improvements come later, as
+  deliberate changes.
+- **Linux on x86-64 with glibc only**, which is what hydra is.
+- **Small and boring:** `libc` as the only outside crate dependency, and `unsafe`
+  confined to `sys` modules. The C libraries the programs already link stay, through
+  FFI:
+  - GLib and GObject, for `pkexec`'s and the helper's messages, strings and errors,
+    so they come out byte for byte
+  - libpolkit-gobject-1 and libpolkit-agent-1, for the D-Bus calls to polkitd and
+    `pkexec`'s text agent
+  - libpam, for the PAM conversations and sessions
+  - libcrypt (libxcrypt), for `unix_chkpwd`'s password hashes
+- **The same binaries' interfaces:** each Rust program needs the same libraries
+  (`NEEDED`) as its C counterpart, so the packages can swap them in place.
+
+## Status
+
+Not started: the reference builds and these docs are in place (2026-12-11). See the
+roadmap below.
+
+The references are the release tarballs from Gentoo's distfiles, each imported into
+its own git repository next to this one with the ebuild's patches and `src_prepare`
+committed on top, and built as the ebuild builds it
+([tools/build-reference.sh](tools/build-reference.sh), [tools/REFERENCES](tools/REFERENCES)):
+
+- **polkit 128-r1:** Gentoo's `restore-realpath-fallback` patch (`pkexec` falls back
+  to the path as given when its real path has no action), and the default rules
+  naming `unix-user:0` as the administrator. meson with hydra's USE flags: PAM,
+  elogind session tracking, introspection; no examples, NLS or tests.
+- **pam 1.7.4:** no patches. meson with hydra's USE flags: elogind; no audit,
+  Berkeley DB, debug, NIS or NLS.
+- **libutempter 1.2.1:** the ebuild's Makefile edits.
+
+All with hydra's CFLAGS (`-O3 -pipe -march=native`) and LDFLAGS. Each reference
+program needs the same libraries and imports the same symbols as the installed one.
+
+### How hydra uses them
+
+- **`pkexec`:** Claude's sessions run their root steps through it, and scottfk
+  approves each one in KDE's polkit dialog. polkit's rules are the defaults, so the
+  administrator is root.
+- **`polkit-agent-helper-1`:** KDE's polkit agent (`polkit-kde-authentication-agent-1`)
+  starts it for every authentication, including the `pkexec` ones above. Its PAM
+  service is `polkit-1` (`/usr/lib/pam.d/polkit-1`, which includes `system-auth`).
+- **`unix_chkpwd`:** `pam_unix` (in `system-auth`) runs it whenever a process that
+  isn't root checks a password, which is the screen locker unlocking the session.
+- **`utempter`:** Konsole (through KDE's kpty, built with `/usr/sbin/utempter`) runs it
+  for every terminal it opens and closes; those are the `pts/N (:1)` lines in `who`.
+
+## Layout
+
+The plan is one workspace, one crate per upstream package, each under its upstream's
+license:
+
+| Path | What |
+|---|---|
+| `crates/polkit/` | `pkexec` (`src/programs/pkexec.c`) and `polkit-agent-helper-1` (`src/polkitagent/polkitagenthelper-pam.c` and `polkitagenthelperprivate.c`) |
+| `crates/pam/` | `unix_chkpwd` (`modules/pam_unix/unix_chkpwd.c` and the parts of `passverify.c` it uses) |
+| `crates/utempter/` | `utempter` (`utempter.c`) |
+| `crates/*/src/sys/` | every call into C: GLib, libpolkit, libpam, libcrypt, syslog |
+| `crates/*/tests/` | differential tests |
+| `tests/tools/` | the test harness's C helpers |
+| `contrib/gentoo/` | the ebuilds: `sys-auth/polkit-128_p9999`, `sys-libs/pam-1.7.4_p9999`, `sys-libs/libutempter-1.2.1_p9999` |
+| `tools/` | the reference build and the VM rehearsal's check |
+
+## Testing
+
+Each test runs the C reference and the port side by side on the same input and
+compares everything they do: exit status, stdout and stderr, syslog, the PAM calls
+and their answers, the D-Bus requests to polkitd, and the files they leave.
+
+- **Unprivileged, on the host,** in private user and mount namespaces, with the
+  user's subordinate ids mapped, so a case can be root or any other user:
+  - **`utempter`** writes `utmp` and `wtmp` files bound over the real ones, with a
+    pty on the descriptor it expects.
+  - **`unix_chkpwd`** checks passwords against a fake `/etc/shadow` (every hash
+    method, locked, expired and empty passwords, malformed entries), called as root
+    and as other users.
+  - **PAM** goes through [pam_wrapper](https://cwrap.org/pam_wrapper.html) with
+    scripted modules, so no real password is involved.
+  - **polkit:** a private system bus (`dbus-daemon`) with the reference `polkitd` on
+    it and test rules and actions. The helper is driven as an agent drives it: the
+    cookie and the conversation on its stdin and stdout. `pkexec` runs with its own
+    text agent, on a pty.
+- **Hostile input:** oversized and malformed arguments, environment variables
+  (`PATH`, `SHELL`, `XAUTHORITY`, `GCONV_PATH` and friends), closed or odd
+  standard descriptors, conversation lines that are too long or never end, and a
+  polkitd that answers oddly.
+- **Root on a test VM:** the programs installed setuid and setgid, run as an
+  unprivileged user: what they keep and drop, the real `polkitd`, PAM stack and
+  `utmp`, and the packaging rehearsal.
+
+## Roadmap
+
+1. **Groundwork and `utempter`:** the workspace, the harness (namespaces, pam_wrapper,
+   syslog capture), FFI basics, then `utempter` complete.
+2. **`unix_chkpwd`:** `/etc/shadow` lookup, the hash check through libcrypt, the
+   caller checks, expiry, and its syslog messages.
+3. **`polkit-agent-helper-1`:** the private bus with the reference `polkitd`, the
+   PAM conversation over stdin and stdout, and the response to polkitd.
+4. **`pkexec`:** argument and environment handling, the action lookup (with Gentoo's
+   fallback), the authorization check, the text agent, the PAM session and the exec.
+5. **Hostile input** across all four, and the setuid tier on the test VM.
+6. **Packaging:** three ebuilds that build Gentoo's packages and install the Rust
+   programs over C's. Then a rehearsal on the test VM, installing on hydra (scottfk's
+   call), and adding the packages to portwatch.
+
+Not planned: the rest of polkit (`polkitd`, the libraries, `pkcheck`, `pkaction`,
+`pkttyagent`), the rest of Linux-PAM (the library, the modules, the other helpers),
+and libutempter's library, which only runs the helper.
+
+## License
+
+Each crate keeps its upstream's license (see [LICENSE](LICENSE)):
+
+- `crates/polkit`: LGPL-2.0-or-later, as polkit
+- `crates/pam`: BSD-3-Clause OR GPL-2.0-or-later, as `unix_chkpwd.c` and `passverify.c`
+- `crates/utempter`: LGPL-2.1-or-later, as libutempter
