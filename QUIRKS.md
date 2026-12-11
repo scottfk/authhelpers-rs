@@ -51,6 +51,30 @@ that pins it down. Fixing one is a deliberate change of its own (see CONTRIBUTIN
   the warning period then starts at day -1, so `chkexpiry` prints the days left
   from the first day on. Test: `expiry` (`expiry_e_warn_gt_max`).
 
+## polkit-agent-helper-1 (polkit 128, polkitagenthelper-pam.c)
+
+- **A PAM message with no text aborts the helper** (low; `send_to_helper()`): its
+  `g_assert()` fails, GLib prints the assertion (with Gentoo's build path,
+  `../polkit-128/src/...`) and the helper dies of SIGABRT; the agent sees the
+  session fail. Only a broken PAM module sends one. Test: `agent_crashes`
+  (`null_info`, `null_prompt`), `direct_crashes` (`crash_null_message`).
+- **A PAM module that clears `PAM_USER` crashes the helper** (low; `main()`): the
+  check that the right user was authenticated calls `strcmp()` on the NULL, and
+  the helper dies of SIGSEGV. Test: `agent_crashes` (`null_user`),
+  `direct_crashes` (`crash_null_user`).
+- **An answer longer than 510 bytes runs into the next prompt** (low;
+  `conversation_function()`): each answer is read with `fgets()` into 512 bytes,
+  so the first 511 are the answer and the rest (with its newline) is taken as
+  the answer to the next prompt, before the agent sends one. Test:
+  `agent_scripted` (`long_answer`, `answer_511`, `answer_512`).
+- **"Tried to auth user" has no newline** (low; `main()`): when a module
+  authenticates someone other than the user asked for, the message on stderr
+  doesn't end its line. Test: `agent_scripted` (`changed_user`).
+- **`--socket-activated` on anything but a socket fails silently** (low;
+  `main()`): only `ENOPROTOOPT`, `ENODATA` and `EINVAL` from `SO_PEERPIDFD` are
+  reported; `ENOTSOCK` (a pipe, say) gives `FAILURE` and nothing else. Test:
+  `direct_misuse` (`socket_on_pipe`).
+
 ## Where the port differs
 
 Nothing yet. Only differences nothing outside the program can observe belong here;

@@ -1,0 +1,22 @@
+[package]
+name = "polkit"
+description = "A drop-in Rust port of polkit 128's setuid helpers"
+license = "LGPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "polkit-agent-helper-1"
+path = "src/agent_helper.rs"
+test = false
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+difftest.workspace = true
+
+[lints]
+workspace = true

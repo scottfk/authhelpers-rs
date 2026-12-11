@@ -46,7 +46,9 @@ not against the documentation or what seems sensible.
 You need Rust 1.88 or newer (edition 2024). For the tests you also need what the
 references need to build (a C compiler, meson and ninja, make, and the development
 files of GLib, expat, duktape or mozjs, libpam, libxcrypt and elogind), plus git,
-`dbus-daemon`, pam_wrapper and unprivileged user namespaces with subordinate ids.
+`dbus-daemon` and `dbus-send`, `pkg-config` with polkit-agent-1's development files
+(for the test agent), and unprivileged user namespaces with subordinate ids, on a
+filesystem mounted without `nosuid` (the helpers run setuid inside the namespace).
 
 ```sh
 make                # release build
@@ -62,10 +64,10 @@ clean.** `make vmcheck` runs the setuid tier and needs the test VM.
 ### Differential tests
 
 Each case runs the C reference and the port side by side in private namespaces, with
-the same files, environment, descriptors and input, the same PAM modules (through
-pam_wrapper) and the same polkitd on a private system bus. The comparison covers
-everything they do: exit status, output, syslog, PAM calls, D-Bus requests and the
-files they write.
+the same files, environment, descriptors and input, the same PAM stack (the namespace's own `/etc/pam.d`, with a scripted test module or
+Gentoo's real modules) and the same polkitd on a private system bus. The comparison
+covers everything they do: exit status, output, syslog, what PAM modules saw, the
+verdict polkitd reached, and the files they write.
 
 When you fix a difference or change behavior, add cases that cover it, including error
 paths and hostile input.

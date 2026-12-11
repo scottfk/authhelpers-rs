@@ -21,6 +21,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "polkit"
+version = "0.1.0"
+dependencies = [
+ "difftest",
+ "libc",
+]
+
+[[package]]
 name = "utempter"
 version = "0.1.0"
 dependencies = [
