@@ -434,8 +434,27 @@ pub fn check(case: Case) -> Outcome {
     let c = run(&case, Imp::C);
     let r = run(&case, Imp::Rust);
     assert_eq!(c.status, r.status, "{}: exit status (C stderr: {})", case.name, c.stderr_str());
-    assert!(c.stdout == r.stdout, "{}: stdout: {}", case.name, first_diff(&c.stdout, &r.stdout));
-    assert!(c.stderr == r.stderr, "{}: stderr: {}", case.name, first_diff(&c.stderr, &r.stderr));
+    let both = |a: &[u8], b: &[u8]| {
+        if a.len() + b.len() < 16384 {
+            format!("\n--- C\n{}\n--- Rust\n{}", String::from_utf8_lossy(a), String::from_utf8_lossy(b))
+        } else {
+            String::new()
+        }
+    };
+    assert!(
+        c.stdout == r.stdout,
+        "{}: stdout: {}{}",
+        case.name,
+        first_diff(&c.stdout, &r.stdout),
+        both(&c.stdout, &r.stdout)
+    );
+    assert!(
+        c.stderr == r.stderr,
+        "{}: stderr: {}{}",
+        case.name,
+        first_diff(&c.stderr, &r.stderr),
+        both(&c.stderr, &r.stderr)
+    );
     assert!(c.syslog == r.syslog, "{}: syslog:\n--- C\n{}--- Rust\n{}", case.name, c.syslog_str(), r.syslog_str());
     for ((name, cf), (_, rf)) in c.files.iter().zip(&r.files) {
         match (cf, rf) {
@@ -443,7 +462,8 @@ pub fn check(case: Case) -> Outcome {
             _ => assert_eq!(cf.is_some(), rf.is_some(), "{}: {name} exists on one side only", case.name),
         }
     }
-    // DIFFTEST_SHOW=NAME,...: what those cases did (C's run), on stderr.
+    // DIFFTEST_SHOW=NAME,...: what those cases did (C's run, and its compared
+    // files), on stderr.
     if std::env::var("DIFFTEST_SHOW").is_ok_and(|v| v.split(',').any(|n| n == case.name)) {
         eprintln!(
             "=== {} {}\n--- stdout\n{}--- stderr\n{}--- syslog\n{}",
@@ -453,6 +473,9 @@ pub fn check(case: Case) -> Outcome {
             c.stderr_str(),
             c.syslog_str()
         );
+        for (name, data) in &c.files {
+            eprintln!("--- {name}\n{}", data.as_deref().map_or("(none)".into(), String::from_utf8_lossy));
+        }
     }
     // One line per case, for reviewing what the cases reach.
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(target().join("difftest/summary.txt"))

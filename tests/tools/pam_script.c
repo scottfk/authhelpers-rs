@@ -5,8 +5,10 @@
  * 20261211 - Created by Claude (claude.ai, Anthropic) - scottfk
  * 20261211 - Turn "\\n" in a message's text into a newline - Claude - scottfk
  * 20261211 - Add env: the process's environment, to the trace - Claude - scottfk
+ * 20261211 - Add session (open and close) and putenv, for pkexec - Claude - scottfk
  *
- * In a pam.d line: "auth required /tmp/pam_script.so FILE" (or account). FILE's
+ * In a pam.d line: "auth required /tmp/pam_script.so FILE" (or account, or
+ * session: opening plays FILE, closing writes "close" to the trace). FILE's
  * lines, in order:
  *   off TEXT | on TEXT | error TEXT | info TEXT | style N TEXT | null N
  *               one message (null: style N with a NULL text) in its own
@@ -16,6 +18,9 @@
  *   expect TEXT the last answer must be TEXT, or the module fails (PAM_AUTH_ERR)
  *   user NAME   set PAM_USER (NAME "-": NULL)
  *   env         write the process's environment to the trace, in order
+ *   putenv NAME=VALUE | putenv NAME
+ *               pam_putenv(): set (or, without "=", unset) a variable in PAM's
+ *               environment
  *   return N    return N (default PAM_SUCCESS)
  * In a message's TEXT, "\\n" is a newline. Each conversation's return code and answers go to FILE.trace.
  */
@@ -155,6 +160,8 @@ static int play(pam_handle_t *pamh, int argc, const char **argv)
 		} else if (!strcmp(line, "env")) {
 			for (char **e = environ; e && *e; e++)
 				fprintf(trace, "env %s\n", *e);
+		} else if (!strncmp(line, "putenv ", 7)) {
+			fprintf(trace, "putenv %d\n", pam_putenv(pamh, line + 7));
 		} else if (!strncmp(line, "return ", 7)) {
 			ret = atoi(line + 7);
 		}
@@ -182,4 +189,25 @@ int pam_sm_acct_mgmt(pam_handle_t *pamh, int flags, int argc, const char **argv)
 {
 	(void)flags;
 	return play(pamh, argc, argv);
+}
+
+int pam_sm_open_session(pam_handle_t *pamh, int flags, int argc, const char **argv)
+{
+	(void)flags;
+	return play(pamh, argc, argv);
+}
+
+int pam_sm_close_session(pam_handle_t *pamh, int flags, int argc, const char **argv)
+{
+	(void)pamh; (void)flags;
+	char tpath[4096];
+	if (argc < 1)
+		return PAM_SERVICE_ERR;
+	snprintf(tpath, sizeof tpath, "%s.trace", argv[0]);
+	FILE *t = fopen(tpath, "a");
+	if (t) {
+		fprintf(t, "close\n");
+		fclose(t);
+	}
+	return PAM_SUCCESS;
 }

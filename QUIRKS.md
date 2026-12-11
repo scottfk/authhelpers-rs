@@ -75,7 +75,44 @@ that pins it down. Fixing one is a deliberate change of its own (see CONTRIBUTIN
   reported; `ENOTSOCK` (a pipe, say) gives `FAILURE` and nothing else. Test:
   `direct_misuse` (`socket_on_pipe`).
 
+## pkexec (polkit 128, pkexec.c, with Gentoo's restore-realpath-fallback patch)
+
+- **The PAM session is never closed** (low; `open_session()`): pkexec opens the
+  `polkit-1` session, takes its environment, and ends PAM before it runs the
+  program, without `pam_close_session()`; modules never see the session end.
+  Test: `sessions` (no `close` in any `session.script.trace`).
+- **A session module that talks aborts pkexec** (low;
+  `pam_conversation_function()`): the session's conversation is
+  `g_assert_not_reached()`, so the module's first message kills pkexec with
+  SIGABRT (status 134) after the user was authorized and before the program
+  runs. Test: `sessions` (`session_talks`).
+- **The session's environment wins** (low; `open_session()`): what PAM modules
+  set (`pam_env`, say) is `putenv()`ed after pkexec's own `PATH`, `HOME`, `USER`
+  and the rest, so it replaces them; only `XDG_RUNTIME_DIR` is checked (it must
+  belong to the target user). Test: `sessions` (`session_env`, `xdg_*`).
+- **`--` is not an option** (low; `main()`): option parsing stops at the first
+  word it doesn't know, which is then the program: `pkexec -- prog` looks for a
+  program called `--`, and `pkexec --frobnicate` for one called `--frobnicate`.
+  Test: `misuse` (`dash_arg`, `unknown_option`).
+- **One oversized `passwd` entry breaks user lookups** (low; `main()`): the entry
+  is read into 8192 bytes, and glibc fails every lookup that reaches a longer
+  line with `ERANGE`, so `--user` for any user listed after it (or not at all)
+  fails with "Numerical result out of range". Test: `misuse` (`user_too_big`,
+  `user_after_big`).
+- **`XAUTHORITY` defaults to the caller's `$HOME`** (low; `main()`): with
+  `XAUTHORITY` unset, a GUI program gets `$HOME/.Xauthority` from the caller's
+  environment, unchecked (`HOME=/` gives `/.Xauthority`). Test: `environment`
+  (`xauth_from_home`, `home_slash_only`).
+
 ## Where the port differs
 
-Nothing yet. Only differences nothing outside the program can observe belong here;
-anything else is a bug.
+- **pkexec: a login shell found through `PATH`** (`main()`): when no program is
+  given and the target user's shell is a relative name, C looks it up in `PATH`
+  and frees the string it had already put in the shell's `argv`, so the shell's
+  `argv[0]` is whatever the heap holds there (heap pointers, after glibc's
+  tcache): a use after free. The same happens when the shell's real path names
+  an action. The port passes the shell as `passwd` names it. Not tested: C's
+  bytes differ from run to run.
+
+Otherwise none. Only differences nothing outside the program can observe, or that
+can't be reproduced (as above), belong here; anything else is a bug.

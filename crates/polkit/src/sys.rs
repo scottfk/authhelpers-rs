@@ -4,7 +4,7 @@
 
 #![allow(non_camel_case_types)]
 
-use core::ffi::{CStr, c_char, c_int, c_void};
+use core::ffi::{CStr, c_char, c_int, c_uint, c_void};
 
 unsafe extern "C" {
     pub static mut stdin: *mut libc::FILE;
@@ -132,6 +132,8 @@ unsafe extern "C" {
     pub fn pam_acct_mgmt(pamh: *mut pam_handle_t, flags: c_int) -> c_int;
     pub fn pam_end(pamh: *mut pam_handle_t, status: c_int) -> c_int;
     pub fn pam_strerror(pamh: *mut pam_handle_t, errnum: c_int) -> *const c_char;
+    pub fn pam_open_session(pamh: *mut pam_handle_t, flags: c_int) -> c_int;
+    pub fn pam_getenvlist(pamh: *mut pam_handle_t) -> *mut *mut c_char;
 }
 
 /// `pam_strerror(pamh, rc)`, copied.
@@ -310,4 +312,94 @@ pub fn clearenv() -> c_int {
 pub fn setenv(name: &CStr, value: &CStr, overwrite: bool) {
     // SAFETY: both strings are NUL-terminated; single-threaded.
     unsafe { libc::setenv(name.as_ptr(), value.as_ptr(), overwrite as c_int) };
+}
+
+// More of GLib and libpolkit-gobject-1, for pkexec.
+
+#[repr(C)]
+pub struct GList {
+    pub data: gpointer,
+    pub next: *mut GList,
+    pub prev: *mut GList,
+}
+
+pub const G_LOG_LEVEL_WARNING: c_int = 1 << 4;
+
+#[link(name = "glib-2.0")]
+unsafe extern "C" {
+    pub fn g_getenv(variable: *const c_char) -> *const c_char;
+    pub fn g_setenv(variable: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
+    pub fn g_get_user_name() -> *const c_char;
+    pub fn g_get_current_dir() -> *mut c_char;
+    pub fn g_get_home_dir() -> *const c_char;
+    pub fn g_find_program_in_path(program: *const c_char) -> *mut c_char;
+    pub fn g_build_filename(first: *const c_char, ...) -> *mut c_char;
+    pub fn g_strerror(errnum: c_int) -> *const c_char;
+    pub fn g_file_get_contents(
+        filename: *const c_char,
+        contents: *mut *mut c_char,
+        length: *mut usize,
+        error: *mut *mut GError,
+    ) -> c_int;
+    pub fn g_print(format: *const c_char, ...);
+    pub fn g_log(domain: *const c_char, level: c_int, format: *const c_char, ...);
+    pub fn g_fdwalk_set_cloexec(lowfd: c_int) -> c_int;
+    pub fn g_list_free(list: *mut GList);
+}
+
+#[link(name = "polkit-gobject-1")]
+unsafe extern "C" {
+    pub fn polkit_authority_enumerate_actions_sync(
+        authority: gpointer,
+        cancellable: gpointer,
+        error: *mut *mut GError,
+    ) -> *mut GList;
+    pub fn polkit_action_description_get_annotation(desc: gpointer, key: *const c_char) -> *const c_char;
+    pub fn polkit_action_description_get_action_id(desc: gpointer) -> *const c_char;
+    pub fn polkit_details_new() -> gpointer;
+    pub fn polkit_details_insert(details: gpointer, key: *const c_char, value: *const c_char);
+    pub fn polkit_unix_process_new_for_owner(pid: c_int, start_time: u64, uid: c_int) -> gpointer;
+    pub fn polkit_unix_process_get_pid(process: gpointer) -> c_int;
+    pub fn polkit_unix_process_get_uid(process: gpointer) -> c_int;
+    pub fn polkit_unix_process_get_start_time(process: gpointer) -> u64;
+    pub fn polkit_authority_check_authorization_sync(
+        authority: gpointer,
+        subject: gpointer,
+        action_id: *const c_char,
+        details: gpointer,
+        flags: c_uint,
+        cancellable: gpointer,
+        error: *mut *mut GError,
+    ) -> gpointer;
+    pub fn polkit_authorization_result_get_is_authorized(result: gpointer) -> c_int;
+    pub fn polkit_authorization_result_get_is_challenge(result: gpointer) -> c_int;
+    pub fn polkit_authorization_result_get_dismissed(result: gpointer) -> c_int;
+}
+
+/// A C string GLib or libc returned, copied (`None` for NULL).
+///
+/// # Safety
+/// `p` is NULL or a valid NUL-terminated string.
+pub unsafe fn copy_str(p: *const c_char) -> Option<Vec<u8>> {
+    // SAFETY: per the contract.
+    (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_bytes().to_vec())
+}
+
+/// `g_strerror(errnum)`, copied.
+pub fn strerror(errnum: c_int) -> Vec<u8> {
+    // SAFETY: g_strerror() returns a string GLib keeps.
+    unsafe { copy_str(g_strerror(errnum)) }.unwrap_or_default()
+}
+
+/// `g_print("%s", msg)`.
+pub fn print(msg: &[u8]) {
+    let msg = std::ffi::CString::new(msg).unwrap_or_default();
+    // SAFETY: the format takes one string; msg is NUL-terminated.
+    unsafe { g_print(c"%s".as_ptr(), msg.as_ptr()) };
+}
+
+/// `g_getenv(name)`, copied.
+pub fn g_getenv_of(name: &CStr) -> Option<Vec<u8>> {
+    // SAFETY: name is NUL-terminated; the result is copied at once.
+    unsafe { copy_str(g_getenv(name.as_ptr())) }
 }
