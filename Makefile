@@ -1,6 +1,7 @@
 # Makefile - convenience targets for authhelpers-rs
 #
 # 20261211 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261211 - vmcheck runs tools/vmcheck.sh on the test VM - Claude - scottfk
 
 REFERENCES ?= ..
 
@@ -17,7 +18,7 @@ check:
 	AUTHHELPERS_REFERENCES=$(abspath $(REFERENCES)) cargo test --release
 
 vmcheck:
-	AUTHHELPERS_REFERENCES=$(abspath $(REFERENCES)) cargo test --release -- --ignored --test-threads=1
+	tools/vmcheck.sh
 
 clippy:
 	cargo clippy --all-targets -- -D warnings

@@ -464,3 +464,25 @@ fn signals() {
         assert_eq!(out.stderr_str(), format!("{want}\n"), "{name}");
     }
 }
+
+/// Started badly (see `difftest::hostile`): installed setgid shadow as on Gentoo,
+/// run by alice to check her own password, as pam_unix does.
+#[test]
+fn hostile() {
+    let huge = vec![b'u'; 131071];
+    let env = &["PATH=/usr/bin:/bin"];
+    let parsed = [
+        difftest::Hostile::with("user_huge", &[b"unix_chkpwd", &huge, b"nullok"], env),
+        difftest::Hostile::with("user_newline", &[b"unix_chkpwd", b"alice\n", b"nullok"], env),
+        difftest::Hostile::with("user_not_utf8", &[b"unix_chkpwd", b"\xffalice", b"nullok"], env),
+        difftest::Hostile::with("option_huge", &[b"unix_chkpwd", b"alice", &huge], env),
+    ];
+    let all = difftest::hostile("unix_chkpwd", &["alice", "nullok"], env);
+    for h in all.into_iter().chain(parsed) {
+        let c = case(&format!("hostile_{}", h.name), &["-U", "1000:1000"], &[], &z(b"secret"))
+            .prog_via_env()
+            .setup(&format!("cp \"$PROG\" /tmp/uc && chgrp {SHADOW_GID} /tmp/uc && chmod 2755 /tmp/uc"));
+        let (c, w) = h.apply(c, "/tmp/uc");
+        check(c.wrapper(&w));
+    }
+}

@@ -345,3 +345,50 @@ fn direct_no_bus() {
     let setup = c.setup.replace("env -u LD_PRELOAD dbus-daemon", "true");
     check(Case { setup, ..c });
 }
+
+/// Started badly (see `difftest::hostile`): the setuid helper run by alice with
+/// a cookie on stdin, against the scripted module.
+#[test]
+fn hostile() {
+    let huge = vec![b'r'; 131071];
+    let vars = &["PATH=/usr/bin:/bin", "LANG=C"];
+    let parsed = [
+        difftest::Hostile::with("user_huge", &[b"polkit-agent-helper-1", &huge], vars),
+        difftest::Hostile::with("user_newline", &[b"polkit-agent-helper-1", b"ro\not"], vars),
+        difftest::Hostile::with("user_not_utf8", &[b"polkit-agent-helper-1", b"\xffroot"], vars),
+        difftest::Hostile::with("cookie_huge", &[b"polkit-agent-helper-1", b"root", &huge], vars),
+    ];
+    let all = difftest::hostile("polkit-agent-helper-1", &["root"], vars);
+    for h in all.into_iter().chain(parsed) {
+        let c = env(&format!("hostile_{}", h.name), s("off Password: \n"), "")
+            .file("in", b"cookie\n", 0o644)
+            .wrapper(&[tool("runpty", false).to_str().unwrap(), "-m", "pipe:/tmp/in", "-U", "1000:1000", "--"]);
+        let (c, w) = h.apply(c, HELPER);
+        check(c.wrapper(&w));
+    }
+}
+
+/// The fake polkitd (`tests/tools/fakepolkit.c`) answering the helper's
+/// response oddly; what the helper sent it is compared.
+#[test]
+fn odd_polkitd() {
+    let fake = tool_with("fakepolkit", false, &pkg_config("gio-2.0"));
+    let polkitd = references().join("polkit/build/src/polkitbackend/polkitd");
+    for (name, mode) in [
+        ("odd_response_ok", ""),
+        ("odd_response_error", "response error\n"),
+        ("odd_response_wrongtype", "response wrongtype\n"),
+    ] {
+        for (user, script) in [("root", "return 0\n"), ("alice", "return 0\n"), ("root", "return 7\n")] {
+            let n = format!("{name}_{user}_{}", script.trim().replace(' ', ""));
+            let c = direct(&n, s(script), ALICE, &[], HELPER, &[user], b"the-cookie\n")
+                .file("fake.mode", mode.as_bytes(), 0o644)
+                .compare(&["polkitd.log"])
+                .normalize(blank_times);
+            // The fake goes in before the bus starts: direct() set up the case
+            // already, so put it in place over polkitd's path first of all.
+            let c = Case { setup: format!("mount --bind {} {}\n{}", fake.display(), polkitd.display(), c.setup), ..c };
+            check(c);
+        }
+    }
+}

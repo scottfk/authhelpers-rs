@@ -43,12 +43,13 @@ them), makes them a good fit for a strict-compatibility port.
 
 ## Status
 
-Phases 1 to 4 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
+Phases 1 to 5 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
 byte for byte in every `utmp` and `wtmp` record it writes; `unix_chkpwd`, which
 matches C's answer, output and syslog messages for every kind of hash, caller and
 input tried; `polkit-agent-helper-1`, which matches C end to end, from the agent's
 prompts to polkitd's verdict; and `pkexec`, which matches C in what it asks polkitd,
-what it prints and logs, and what the program it runs gets.
+what it prints and logs, and what the program it runs gets. All four also match C
+when started badly or answered oddly, and installed for real on a test VM.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -134,13 +135,35 @@ what it prints and logs, and what the program it runs gets.
   Mutation check: 40 of 43 changes caught. The other three can't change behavior:
   GLib's home directory already honors `$HOME`, polkitd never passes an empty
   `allow_gui`, and `GIO_USE_VFS` only matters with gvfs installed.
+- **Hostile input** (phase 5), in every program's suite:
+  - each started badly through `tests/tools/rawexec.c`, installed with its real
+    mode (setuid root, setgid `shadow` or `utmp`): no arguments at all (as
+    pwnkit did; the kernel now passes an empty `argv[0]`), pwnkit's environment,
+    an empty or 8 KiB `argv[0]`, no environment, entries without `=`, every
+    variable twice with a hostile value first, 3000 variables, a 128 KiB value,
+    a 128 KiB argument (also in the places each program parses), 20000
+    arguments, newlines and invalid UTF-8, stdin, stdout or stderr closed
+  - a fake polkitd (`tests/tools/fakepolkit.c`) that refuses, answers with no
+    actions or odd ones (empty and huge annotations, two actions for one path),
+    says authorized and challenge at once, dismissed but authorized, challenges
+    until an agent is registered, refuses the agent, refuses the helper's
+    response, or answers with the wrong types; what each program sent it is
+    compared
+- **The setuid tier** (`make vmcheck`, `tools/vmcheck.sh`): on the test VM, as
+  real root, a test user runs each program as Gentoo installs it: utempter on a
+  real pty against `/run/utmp`, unix_chkpwd as pam_unix does, a real agent
+  through polkitd and the helper on the system bus with its real policy, and
+  pkexec at a terminal (right and wrong passwords, another user, what the
+  program gets: capabilities, signals, environment, descriptors). It runs with
+  the VM's C programs, then the Rust ones over them, then C again: all three
+  identical.
 - **The harness** captures syslog (a socket bound over `/dev/log`) and fakes
   `time()` and `sleep()` (which returns at once and is logged); `runpty` can feed
   stdin through a pipe and send signals while the program waits on it. `ttyrun`
   runs a program on its own controlling terminal and types at its prompts
   (waiting for echo to go off before a password, as a person would); a failed
   comparison prints both outputs in full.
-- **Quirks:** twenty-one, in QUIRKS.md, and one deliberate difference. For `utempter`: errors are silent in Gentoo's
+- **Quirks:** twenty-two, in QUIRKS.md, and one deliberate difference. For `utempter`: errors are silent in Gentoo's
   build, a `wtmp` that can't be written is ignored, and `del` records keep the
   user's name. For `unix_chkpwd`: BSDi hashes and MD5 salts over 8 bytes never
   match, bigcrypt ignores bytes past 128, valid bytes after a DES hash are kept,
@@ -151,8 +174,9 @@ what it prints and logs, and what the program it runs gets.
   one error message has no newline, and `--socket-activated` on a non-socket
   fails silently. For `pkexec`: the PAM session is never closed, a session module
   that talks aborts it, the session's environment overrides pkexec's, `--` isn't
-  an option, one oversized `passwd` entry breaks user lookups, and `XAUTHORITY`
-  defaults to the caller's `$HOME`. The difference: when the target's login shell
+  an option, one oversized `passwd` entry breaks user lookups, `XAUTHORITY`
+  defaults to the caller's `$HOME`, and a polkitd reply of the wrong type hangs it.
+  The difference: when the target's login shell
   is found through `PATH`, C hands it freed memory as `argv[0]` (a use after
   free); the port hands it the shell's name.
 
@@ -229,7 +253,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
   polkitd that answers oddly.
 - **Root on a test VM:** the programs installed setuid and setgid, run as an
   unprivileged user: what they keep and drop, the real `polkitd`, PAM stack and
-  `utmp`, and the packaging rehearsal.
+  `utmp` (`make vmcheck`), and the packaging rehearsal.
 
 ## Roadmap
 
@@ -241,7 +265,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
    PAM conversation over stdin and stdout, and the response to polkitd.
 4. **`pkexec` (done, 2026-12-11):** argument and environment handling, the action lookup (with Gentoo's
    fallback), the authorization check, the text agent, the PAM session and the exec.
-5. **Hostile input** across all four, and the setuid tier on the test VM.
+5. **Hostile input (done, 2026-12-11)** across all four, and the setuid tier on the test VM.
 6. **Packaging:** three ebuilds that build Gentoo's packages and install the Rust
    programs over C's. Then a rehearsal on the test VM, installing on hydra (scottfk's
    call), and adding the packages to portwatch.

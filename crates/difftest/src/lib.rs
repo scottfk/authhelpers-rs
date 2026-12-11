@@ -496,3 +496,98 @@ pub fn check(case: Case) -> Outcome {
     }
     c
 }
+
+/// One way of starting a program badly, for the hostile-input tests: its argv
+/// and environment (written for `tests/tools/rawexec.c`, NUL-terminated), and the
+/// standard descriptors closed first.
+#[derive(Debug, Clone)]
+pub struct Hostile {
+    pub name: String,
+    pub args: Vec<Vec<u8>>,
+    pub env: Vec<Vec<u8>>,
+    pub close: Vec<u8>,
+}
+
+impl Hostile {
+    /// A start with these arguments (`argv[0]` included) and environment.
+    pub fn with(name: &str, args: &[&[u8]], env: &[&str]) -> Hostile {
+        Hostile {
+            name: name.into(),
+            args: args.iter().map(|a| a.to_vec()).collect(),
+            env: env.iter().map(|e| e.as_bytes().to_vec()).collect(),
+            close: vec![],
+        }
+    }
+
+    /// The case's files (`h.args`, `h.env`) and the `rawexec` command line that
+    /// runs `prog` with them.
+    pub fn apply(&self, c: Case, prog: &str) -> (Case, Vec<String>) {
+        let z = |l: &[Vec<u8>]| l.iter().flat_map(|s| s.iter().copied().chain([0])).collect::<Vec<u8>>();
+        let c = c.file("h.args", &z(&self.args), 0o644).file("h.env", &z(&self.env), 0o644);
+        let mut w = vec![tool("rawexec", false).to_str().unwrap().to_string()];
+        for fd in &self.close {
+            w.extend(["-c".to_string(), fd.to_string()]);
+        }
+        w.extend(["/tmp/h.args".into(), "/tmp/h.env".into(), prog.into()]);
+        (c, w)
+    }
+}
+
+/// The hostile starts for a program usually run as `argv0 usual...` with the
+/// environment `env`:
+/// - no arguments at all (`argc` 0), alone and with pwnkit's environment
+/// - an empty or very long `argv[0]`
+/// - no environment, entries without `=` or empty, every variable twice (a
+///   hostile value first), thousands of variables, one huge value
+/// - one argument of the kernel's largest size, tens of thousands of
+///   arguments, arguments with a newline or invalid UTF-8
+/// - stdin, stdout or stderr closed, or all three
+pub fn hostile(argv0: &str, usual: &[&str], env: &[&str]) -> Vec<Hostile> {
+    let b = |s: &str| s.as_bytes().to_vec();
+    let usual_args: Vec<Vec<u8>> = std::iter::once(b(argv0)).chain(usual.iter().map(|s| b(s))).collect();
+    let usual_env: Vec<Vec<u8>> = env.iter().map(|s| b(s)).collect();
+    let h = |name: &str, args: Vec<Vec<u8>>, env: Vec<Vec<u8>>, close: &[u8]| Hostile {
+        name: name.into(),
+        args,
+        env,
+        close: close.to_vec(),
+    };
+    let with_args = |extra: Vec<Vec<u8>>| [usual_args.clone(), extra].concat();
+    let with_env = |extra: Vec<Vec<u8>>| [usual_env.clone(), extra].concat();
+    let mut dup = Vec::new();
+    for e in &usual_env {
+        if let Some(k) = e.split(|&c| c == b'=').next() {
+            dup.push([k, b"=/tmp/../evil%n"].concat());
+        }
+        dup.push(e.clone());
+    }
+    vec![
+        h("argc0", vec![], usual_env.clone(), &[]),
+        h(
+            "argc0_pwnkit",
+            vec![],
+            vec![b("GCONV_PATH=."), b("PATH=GCONV_PATH=."), b("CHARSET=PWNKIT"), b("SHELL=pwnkit")],
+            &[],
+        ),
+        h("argv0_empty", [vec![vec![]], usual_args[1..].to_vec()].concat(), usual_env.clone(), &[]),
+        h("argv0_long", [vec![vec![b'x'; 8192]], usual_args[1..].to_vec()].concat(), usual_env.clone(), &[]),
+        h("env_none", usual_args.clone(), vec![], &[]),
+        h("env_no_equals", usual_args.clone(), with_env(vec![b("FOO"), b("=bar"), vec![], b("LANG")]), &[]),
+        h("env_twice", usual_args.clone(), dup, &[]),
+        h(
+            "env_many",
+            usual_args.clone(),
+            with_env((0..3000).map(|i| format!("V{i}={}", "v".repeat(60)).into_bytes()).collect()),
+            &[],
+        ),
+        h("env_huge_value", usual_args.clone(), with_env(vec![[&b"LANG="[..], &[b'a'; 131000]].concat()]), &[]),
+        h("arg_huge", with_args(vec![vec![b'a'; 131071]]), usual_env.clone(), &[]),
+        h("args_many", with_args((0..20000).map(|i| format!("{i}").into_bytes()).collect()), usual_env.clone(), &[]),
+        h("arg_newline", with_args(vec![b("a\nb"), b("\n")]), usual_env.clone(), &[]),
+        h("arg_not_utf8", with_args(vec![vec![0xff, 0xfe, b'x'], vec![0xc3]]), usual_env.clone(), &[]),
+        h("stdin_closed", usual_args.clone(), usual_env.clone(), &[0]),
+        h("stdout_closed", usual_args.clone(), usual_env.clone(), &[1]),
+        h("stderr_closed", usual_args.clone(), usual_env.clone(), &[2]),
+        h("all_closed", usual_args, usual_env, &[0, 1, 2]),
+    ]
+}

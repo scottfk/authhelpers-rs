@@ -482,3 +482,62 @@ fn authentication() {
     let c = pk_with("no_bus", NONE, "", "mount --bind /bin/true /usr/bin/dbus-daemon", "pkexec", &["/tmp/free"]);
     expect(c, &["[pkexec 127]"]);
 }
+
+/// Started badly (see `difftest::hostile`): pkexec run by alice's shell on its
+/// terminal, for a program polkit allows.
+#[test]
+fn hostile() {
+    for h in difftest::hostile("pkexec", &["/tmp/free", "arg"], &["PATH=/usr/bin:/bin", "LC_ALL=C", "TERM=xterm"]) {
+        let c = env(&format!("hostile_{}", h.name), NONE, "");
+        let (c, w) = h.apply(c, "/usr/bin/pkexec");
+        let cmd = w.iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(" ");
+        // If a shell starts (no program), it's told to say who it is and leave.
+        let c = c.file("tty.script", b"expect # \nsend id; exit\n", 0o644);
+        let c = c
+            .wrapper(&[tool("ttyrun", false).to_str().unwrap(), "-U", "1000:1000", "-s", "/tmp/tty.script", "--"])
+            .wrapper(&["/bin/sh", "-c", &format!("cd /tmp; {cmd}; echo \"[pkexec $?]\"")]);
+        expect(c, &["[pkexec "]);
+    }
+}
+
+/// The fake polkitd (`tests/tools/fakepolkit.c`) in polkitd's place, answering
+/// as `mode` says; what pkexec asked it is compared (its log is polkitd.log).
+fn odd(name: &str, mode: &str, tty: &str, args: &[&str]) -> Case {
+    let fake = tool_with("fakepolkit", false, &pkg_config("gio-2.0"));
+    let polkitd = references().join("polkit/build/src/polkitbackend/polkitd");
+    // A reply of the wrong type can leave libpolkit waiting for ever (in C and
+    // the port alike): those runs are killed after a while.
+    let pkexec = if mode.contains("wrongtype") { "timeout -s KILL 5 pkexec" } else { "pkexec" };
+    pk_with(name, NONE, tty, &format!("mount --bind {} {}", fake.display(), polkitd.display()), pkexec, args).file(
+        "fake.mode",
+        mode.as_bytes(),
+        0o644,
+    )
+}
+
+#[test]
+fn odd_polkitd() {
+    for (name, mode, args) in [
+        ("odd_usual", "", &["/tmp/free", "x"][..]),
+        ("odd_enum_error", "enum error\n", &["/tmp/free"]),
+        ("odd_enum_empty", "enum empty\n", &["/tmp/free"]),
+        ("odd_enum_wrongtype", "enum wrongtype\n", &["/tmp/free"]),
+        ("odd_enum_odd_free", "enum odd\n", &["/tmp/free", ""]),
+        ("odd_enum_odd_free_noarg", "enum odd\n", &["/tmp/free"]),
+        ("odd_enum_odd_show", "enum odd\n", &["/tmp/show"]),
+        ("odd_enum_odd_gui", "enum odd\n", &["/tmp/gui"]),
+        ("odd_check_no", "check no\n", &["/tmp/free"]),
+        ("odd_check_dismissed", "check dismissed\n", &["/tmp/free"]),
+        ("odd_check_dismissed_yes", "check dismissed_yes\n", &["/tmp/free"]),
+        ("odd_check_both", "check both\n", &["/tmp/free"]),
+        ("odd_check_details", "check odd_details\n", &["/tmp/free"]),
+        ("odd_check_error", "check error\n", &["/tmp/free"]),
+        ("odd_check_wrongtype", "check wrongtype\n", &["/tmp/free"]),
+        ("odd_challenge", "check challenge\n", &["/tmp/free"]),
+        ("odd_challenge_no_agent", "check challenge\n", &["--disable-internal-agent", "/tmp/free"]),
+        ("odd_challenge_then_yes", "check twice_challenge_then_yes\n", &["/tmp/free"]),
+        ("odd_register_error", "check challenge\nregister error\n", &["/tmp/free"]),
+    ] {
+        expect(odd(name, mode, "", args), &["[pkexec "]);
+    }
+}
