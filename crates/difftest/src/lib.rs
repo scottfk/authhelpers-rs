@@ -13,10 +13,16 @@
 //! - `/dev/pts` is a new devpts instance, so ptys are numbered from 0;
 //! - the files the case gives are written to its directory first, and its setup
 //!   script (with `/bin/sh`) binds them where they belong and sets their owners;
-//! - `tests/tools/fakeclock.c` is preloaded: `gettimeofday()` is a fixed sequence.
+//! - `tests/tools/fakeclock.c` is preloaded: `gettimeofday()` is a fixed sequence,
+//!   `time()` its second, and `sleep()` returns at once, noting the call in
+//!   `/tmp/clock.log`.
 //!   (Not where the program runs with an effective gid other than its real one, as
 //!   it would setgid: the kernel marks that secure, and glibc ignores `LD_PRELOAD`.
 //!   Such cases normalize what depends on the time; see [`Case::normalize`].)
+//!
+//! With [`Case::syslog`], what the program sends to syslog is captured through a
+//! datagram socket bound over `/dev/log` (so none of it reaches the host's syslog)
+//! and compared, with the timestamps blanked.
 //!
 //! The program runs as the shell's child (the shell is pid 1, and stays: bash would
 //! otherwise `exec` the last command), with the case's
@@ -114,6 +120,8 @@ pub struct Case {
     /// Applied to each compared file of both runs before they're compared, for
     /// what can't be the same (times where the fake clock can't be preloaded).
     pub normalize: Option<fn(&mut Vec<u8>)>,
+    /// Capture and compare syslog.
+    pub syslog: bool,
 }
 
 impl Case {
@@ -129,6 +137,7 @@ impl Case {
             compare: Vec::new(),
             stdin: Vec::new(),
             normalize: None,
+            syslog: false,
         }
     }
 
@@ -169,6 +178,11 @@ impl Case {
         self
     }
 
+    pub fn syslog(mut self) -> Case {
+        self.syslog = true;
+        self
+    }
+
     pub fn stdin(mut self, data: &[u8]) -> Case {
         self.stdin = data.to_vec();
         self
@@ -182,6 +196,8 @@ pub struct Outcome {
     pub status: String,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// The syslog messages, one per line, timestamps replaced by `TIMESTAMP`.
+    pub syslog: Vec<u8>,
     /// The compared files' contents (`None` if missing).
     pub files: Vec<(String, Option<Vec<u8>>)>,
 }
@@ -193,6 +209,10 @@ impl Outcome {
 
     pub fn stderr_str(&self) -> String {
         String::from_utf8_lossy(&self.stderr).into_owned()
+    }
+
+    pub fn syslog_str(&self) -> String {
+        String::from_utf8_lossy(&self.syslog).into_owned()
     }
 }
 
@@ -218,13 +238,22 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
     };
     assert!(prog.exists(), "{} missing (run tools/build-reference.sh?)", prog.display());
 
+    let syslog_sock = case.syslog.then(|| {
+        let p = dir.join("log");
+        let s = std::os::unix::net::UnixDatagram::bind(&p).unwrap();
+        // The program may run as any user.
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o666)).unwrap();
+        s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        s
+    });
     let script = format!(
         "mount --bind \"$CASE\" /tmp\n\
          mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts /dev/pts\n\
          mount --bind /dev/pts/ptmx /dev/ptmx\n\
-         {}\n\
+         {}{}\n\
          \"$@\"\n\
          exit $?\n",
+        if case.syslog { "mount --bind /tmp/log /dev/log\n" } else { "" },
         case.setup
     );
     let mut cmd = Command::new("unshare");
@@ -246,7 +275,8 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C")
         .env("CASE", &dir)
-        .env("LD_PRELOAD", tool("fakeclock", true));
+        .env("LD_PRELOAD", tool("fakeclock", true))
+        .env("FAKECLOCK_LOG", "/tmp/clock.log");
     for (k, v) in &case.env {
         cmd.env(k, v);
     }
@@ -269,6 +299,40 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         let _ = err.read_to_end(&mut v);
         v
     });
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let syslog_reader = syslog_sock.map(|s| {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let mut buf = vec![0u8; 65536];
+            let mut quiet = 0;
+            loop {
+                match s.recv(&mut buf) {
+                    Ok(n) => {
+                        let mut m = buf[..n].to_vec();
+                        // "<pri>Mmm dd hh:mm:ss ident[pid]: msg": blank the timestamp.
+                        if let Some(gt) = m.iter().position(|&c| c == b'>')
+                            && m.len() >= gt + 16
+                        {
+                            m.splice(gt + 1..gt + 16, b"TIMESTAMP".iter().copied());
+                        }
+                        out.extend_from_slice(&m);
+                        if !m.ends_with(b"\n") {
+                            out.push(b'\n');
+                        }
+                    }
+                    Err(_) if done.load(std::sync::atomic::Ordering::SeqCst) => {
+                        quiet += 1;
+                        if quiet > 2 {
+                            break;
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            out
+        })
+    });
     let start = Instant::now();
     let status = loop {
         if let Some(st) = child.try_wait().unwrap() {
@@ -290,6 +354,10 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         },
         stdout: out_reader.join().unwrap(),
         stderr: err_reader.join().unwrap(),
+        syslog: {
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            syslog_reader.map(|t| t.join().unwrap()).unwrap_or_default()
+        },
         files: case
             .compare
             .iter()
@@ -332,6 +400,7 @@ pub fn check(case: Case) -> Outcome {
     assert_eq!(c.status, r.status, "{}: exit status (C stderr: {})", case.name, c.stderr_str());
     assert!(c.stdout == r.stdout, "{}: stdout: {}", case.name, first_diff(&c.stdout, &r.stdout));
     assert!(c.stderr == r.stderr, "{}: stderr: {}", case.name, first_diff(&c.stderr, &r.stderr));
+    assert!(c.syslog == r.syslog, "{}: syslog:\n--- C\n{}--- Rust\n{}", case.name, c.syslog_str(), r.syslog_str());
     for ((name, cf), (_, rf)) in c.files.iter().zip(&r.files) {
         match (cf, rf) {
             (Some(a), Some(b)) => assert!(a == b, "{}: {name}: {}", case.name, first_diff(a, b)),
@@ -343,8 +412,15 @@ pub fn check(case: Case) -> Outcome {
     {
         let sizes: Vec<String> =
             c.files.iter().map(|(n, d)| format!("{n}={}", d.as_ref().map_or(-1, |d| d.len() as i64))).collect();
-        let line =
-            format!("{} {} out={} err={} {}\n", case.name, c.status, c.stdout.len(), c.stderr.len(), sizes.join(" "));
+        let line = format!(
+            "{} {} out={} err={} log={} {}\n",
+            case.name,
+            c.status,
+            c.stdout.len(),
+            c.stderr.len(),
+            c.syslog.len(),
+            sizes.join(" ")
+        );
         // One write, so lines from parallel tests don't interleave (O_APPEND).
         let _ = f.write_all(line.as_bytes());
     }

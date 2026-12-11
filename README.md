@@ -43,8 +43,10 @@ them), makes them a good fit for a strict-compatibility port.
 
 ## Status
 
-Phase 1 of 6 is done (2026-12-11): the harness, and `utempter`, which matches C byte
-for byte in every `utmp` and `wtmp` record it writes.
+Phases 1 and 2 of 6 are done (2026-12-11): the harness, `utempter`, which matches C
+byte for byte in every `utmp` and `wtmp` record it writes, and `unix_chkpwd`, which
+matches C's answer, output and syslog messages for every kind of hash, caller and
+input tried.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -61,8 +63,33 @@ for byte in every `utmp` and `wtmp` record it writes.
   Mutation check: 15 of 17 changes caught. The other two can't change behavior:
   glibc's `ptsname()` always starts with `/dev/`, and a weaker `O_RDWR` test
   rejects the same pty modes.
-- **Quirks:** three, in QUIRKS.md: errors are silent in Gentoo's build, a `wtmp` that
-  can't be written is ignored, and `del` records keep the user's name.
+- **`unix_chkpwd`:** 273 cases in 8 differential tests, run as pam_unix runs it
+  (the password and a NUL through a pipe). They cover:
+  - every hash libxcrypt makes (DES, BSDi, MD5, SHA-256, SHA-512, yescrypt,
+    gost-yescrypt, bcrypt, scrypt, SHA-1, Sun MD5, NT), and pam_unix's own MD5-crypt
+    and bigcrypt, with odd salts and passwords from 0 to 512 bytes
+  - locked, empty, HP-UX aged and malformed hashes, hashes in `passwd` and in
+    `shadow`, users that are missing or have odd names
+  - input with no NUL, data after the NUL, nothing at all, and stdin a file,
+    `/dev/null` or closed
+  - callers as installed (setgid `shadow`): about themselves, about others, with
+    no `passwd` entry, without the setgid bit, and set-uid root
+  - every `chkexpiry` result from `shadow`'s aging fields, at their edges
+  - misuse (a terminal on stdin, wrong arguments: the 10-second sleep is checked),
+    bad options, and signals while it waits for the password
+
+  Mutation check: 48 of 50 changes caught. The other two can't change behavior:
+  bigcrypt never reads past 128 bytes, and glibc reads `shadow`'s numbers as 32-bit,
+  so the overflow guard on `max + inact` can't fire.
+- **The harness** captures syslog (a socket bound over `/dev/log`) and fakes
+  `time()` and `sleep()` (which returns at once and is logged); `runpty` can feed
+  stdin through a pipe and send signals while the program waits on it.
+- **Quirks:** ten, in QUIRKS.md. For `utempter`: errors are silent in Gentoo's
+  build, a `wtmp` that can't be written is ignored, and `del` records keep the
+  user's name. For `unix_chkpwd`: BSDi hashes and MD5 salts over 8 bytes never
+  match, bigcrypt ignores bytes past 128, valid bytes after a DES hash are kept,
+  a password without a NUL counts as blank, 512-byte passwords match only pam_unix's
+  own hashes, and a `warn` longer than `max` warns every day.
 
 The references are the release tarballs from Gentoo's distfiles, each imported into
 its own git repository next to this one with the ebuild's patches and `src_prepare`
@@ -141,7 +168,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
 
 1. **Groundwork and `utempter` (done, 2026-12-11):** the workspace, the harness (namespaces, pam_wrapper,
    syslog capture), FFI basics, then `utempter` complete.
-2. **`unix_chkpwd`:** `/etc/shadow` lookup, the hash check through libcrypt, the
+2. **`unix_chkpwd` (done, 2026-12-11):** `/etc/shadow` lookup, the hash check through libcrypt, the
    caller checks, expiry, and its syslog messages.
 3. **`polkit-agent-helper-1`:** the private bus with the reference `polkitd`, the
    PAM conversation over stdin and stdout, and the response to polkitd.

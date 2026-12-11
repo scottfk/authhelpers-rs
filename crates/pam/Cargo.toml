@@ -1,0 +1,21 @@
+[package]
+name = "pam"
+description = "A drop-in Rust port of Linux-PAM 1.7.4's unix_chkpwd helper"
+license = "BSD-3-Clause OR GPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "unix_chkpwd"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+difftest.workspace = true
+
+[lints]
+workspace = true
