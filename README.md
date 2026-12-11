@@ -38,12 +38,31 @@ them), makes them a good fit for a strict-compatibility port.
   - libpam, for the PAM conversations and sessions
   - libcrypt (libxcrypt), for `unix_chkpwd`'s password hashes
 - **The same binaries' interfaces:** each Rust program needs the same libraries
-  (`NEEDED`) as its C counterpart, so the packages can swap them in place.
+  (`NEEDED`) as its C counterpart, plus `libgcc_s` (Rust's unwinder), so the
+  packages can swap them in place.
 
 ## Status
 
-Not started: the reference builds and these docs are in place (2026-12-11). See the
-roadmap below.
+Phase 1 of 6 is done (2026-12-11): the harness, and `utempter`, which matches C byte
+for byte in every `utmp` and `wtmp` record it writes.
+
+- **`utempter`:** 64 cases in 7 differential tests. They cover:
+  - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
+  - ptys from `pts/0` to `pts/100` (the `ut_id` is the name's last four bytes)
+  - `utmp` and `wtmp` files with sessions already in them, cut short, or garbage
+  - every usage error, and host names that are empty, too long, or have spaces,
+    control characters or bytes above 0x7f
+  - stdin read-only, write-only, a pty's slave, a file, `/dev/null` or closed, and
+    stdout or stderr closed
+  - init as the parent, a caller with no `passwd` entry or a long name, a pty that
+    belongs to someone else, and a caller outside group `utmp`
+  - `utmp` and `wtmp` read-only, missing or a directory
+
+  Mutation check: 15 of 17 changes caught. The other two can't change behavior:
+  glibc's `ptsname()` always starts with `/dev/`, and a weaker `O_RDWR` test
+  rejects the same pty modes.
+- **Quirks:** three, in QUIRKS.md: errors are silent in Gentoo's build, a `wtmp` that
+  can't be written is ignored, and `del` records keep the user's name.
 
 The references are the release tarballs from Gentoo's distfiles, each imported into
 its own git repository next to this one with the ebuild's patches and `src_prepare`
@@ -84,9 +103,10 @@ license:
 | `crates/polkit/` | `pkexec` (`src/programs/pkexec.c`) and `polkit-agent-helper-1` (`src/polkitagent/polkitagenthelper-pam.c` and `polkitagenthelperprivate.c`) |
 | `crates/pam/` | `unix_chkpwd` (`modules/pam_unix/unix_chkpwd.c` and the parts of `passverify.c` it uses) |
 | `crates/utempter/` | `utempter` (`utempter.c`) |
-| `crates/*/src/sys/` | every call into C: GLib, libpolkit, libpam, libcrypt, syslog |
+| `crates/*/src/sys` | every call into C: GLib, libpolkit, libpam, libcrypt, syslog |
 | `crates/*/tests/` | differential tests |
-| `tests/tools/` | the test harness's C helpers |
+| `crates/difftest/` | the differential test harness |
+| `tests/tools/` | the harness's C helpers: `runpty` (a pty master on stdin), `fakeclock` |
 | `contrib/gentoo/` | the ebuilds: `sys-auth/polkit-128_p9999`, `sys-libs/pam-1.7.4_p9999`, `sys-libs/libutempter-1.2.1_p9999` |
 | `tools/` | the reference build and the VM rehearsal's check |
 
@@ -119,7 +139,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
 
 ## Roadmap
 
-1. **Groundwork and `utempter`:** the workspace, the harness (namespaces, pam_wrapper,
+1. **Groundwork and `utempter` (done, 2026-12-11):** the workspace, the harness (namespaces, pam_wrapper,
    syslog capture), FFI basics, then `utempter` complete.
 2. **`unix_chkpwd`:** `/etc/shadow` lookup, the hash check through libcrypt, the
    caller checks, expiry, and its syslog messages.

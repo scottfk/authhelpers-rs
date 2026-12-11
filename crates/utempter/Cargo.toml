@@ -1,0 +1,22 @@
+[package]
+name = "utempter"
+description = "A drop-in Rust port of libutempter 1.2.1's utempter helper"
+license = "LGPL-2.1-or-later"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "utempter"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+difftest.workspace = true
+
+[lints]
+workspace = true
