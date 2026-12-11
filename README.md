@@ -43,13 +43,16 @@ them), makes them a good fit for a strict-compatibility port.
 
 ## Status
 
-Phases 1 to 5 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
+All six phases are done (PRs #2 to #7, 2026-12-11): the harness; `utempter`, which matches C
 byte for byte in every `utmp` and `wtmp` record it writes; `unix_chkpwd`, which
 matches C's answer, output and syslog messages for every kind of hash, caller and
 input tried; `polkit-agent-helper-1`, which matches C end to end, from the agent's
 prompts to polkitd's verdict; and `pkexec`, which matches C in what it asks polkitd,
 what it prints and logs, and what the program it runs gets. All four also match C
-when started badly or answered oddly, and installed for real on a test VM.
+when started badly or answered oddly, and installed for real on a test VM. Three Gentoo
+ebuilds (`contrib/gentoo`) build polkit, Linux-PAM and libutempter as Gentoo's ebuilds
+do and install the four programs over C's; they are rehearsed on the test VM. hydra
+still runs C: installing them there is scottfk's call.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -222,7 +225,7 @@ license:
 | `crates/*/src/sys` | every call into C: GLib, libpolkit, libpam, libcrypt, syslog |
 | `crates/*/tests/` | differential tests |
 | `crates/difftest/` | the differential test harness |
-| `tests/tools/` | the harness's C helpers: `runpty` (a pty master on stdin), `fakeclock` |
+| `tests/tools/` | the harness's C helpers: `runpty` (a pty master on stdin), `ttyrun` (a terminal that types at prompts), `fakeclock`, `testagent` (a polkit agent), `rawexec` (exact argv and environment), `fakepolkit` (an odd polkitd) |
 | `contrib/gentoo/` | the ebuilds: `sys-auth/polkit-128_p9999`, `sys-libs/pam-1.7.4_p9999`, `sys-libs/libutempter-1.2.1_p9999` |
 | `tools/` | the reference build and the VM rehearsal's check |
 
@@ -253,7 +256,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
   polkitd that answers oddly.
 - **Root on a test VM:** the programs installed setuid and setgid, run as an
   unprivileged user: what they keep and drop, the real `polkitd`, PAM stack and
-  `utmp` (`make vmcheck`), and the packaging rehearsal.
+  `utmp` (`make vmcheck`), and the packaging rehearsal (`tools/vmcheck.sh rehearse`).
 
 ## Roadmap
 
@@ -266,9 +269,22 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
 4. **`pkexec` (done, 2026-12-11):** argument and environment handling, the action lookup (with Gentoo's
    fallback), the authorization check, the text agent, the PAM session and the exec.
 5. **Hostile input (done, 2026-12-11)** across all four, and the setuid tier on the test VM.
-6. **Packaging:** three ebuilds that build Gentoo's packages and install the Rust
-   programs over C's. Then a rehearsal on the test VM, installing on hydra (scottfk's
-   call), and adding the packages to portwatch.
+6. **Packaging (done, 2026-12-11):** `sys-auth/polkit-128_p9999`,
+   `sys-libs/pam-1.7.4_p9999` and `sys-libs/libutempter-1.2.1_p9999` (`contrib/gentoo`,
+   also in localrepo) build `polkit-128-r1`, `pam-1.7.4` and `libutempter-1.2.1` as
+   Gentoo's ebuilds do and install the Rust programs over C's, with the same owners
+   and modes (`pkexec` and the helper setuid root, `unix_chkpwd` setgid `shadow`,
+   `utempter` setgid `utmp`, 2755 as Gentoo installs it), and README, QUIRKS and
+   SECURITY under the docs. `pkexec` links the libpolkit this build makes, not any
+   installed one. polkit requires `pam`; PAM refuses `audit` and `selinux`, which
+   change what `unix_chkpwd` does; every other flag is left as Gentoo has it, since
+   the ported programs don't depend on it. Rehearsed on the test VM
+   (`hydra-openrc-rs-test`, snapshot `authhelpers-rs-rehearsed`) with
+   `tools/vmcheck.sh rehearse`: the setuid tier with C as installed, with the three
+   packages from localrepo, again after a reboot, and with C emerged back: all four
+   identical. Still to come: installing on hydra (scottfk's call; `**` keywords and a
+   `package.mask` of `sys-auth/polkit::gentoo`, `sys-libs/pam::gentoo` and
+   `sys-libs/libutempter::gentoo`), and adding the packages to portwatch.
 
 Not planned: the rest of polkit (`polkitd`, the libraries, `pkcheck`, `pkaction`,
 `pkttyagent`), the rest of Linux-PAM (the library, the modules, the other helpers),
