@@ -12,6 +12,11 @@ name = "polkit-agent-helper-1"
 path = "src/agent_helper.rs"
 test = false
 
+[[bin]]
+name = "pkexec"
+path = "src/pkexec.rs"
+test = false
+
 [dependencies]
 libc.workspace = true
 

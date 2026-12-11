@@ -5,14 +5,22 @@
  * (which runs /usr/lib/polkit-1/polkit-agent-helper-1, as KDE's agent does)
  *
  * 20261211 - Created by Claude (claude.ai, Anthropic) - scottfk
+ * 20261211 - Add --serve PID and dismiss, for pkexec - Claude - scottfk
  *
  * Usage: testagent ACTION SCRIPT
+ *        testagent --serve PID SCRIPT
+ *
+ * With --serve, it registers for process PID (one of the caller's own) instead,
+ * creates /tmp/agent.ready once registered, answers one authentication, and
+ * exits.
  *
  * SCRIPT's lines:
  *   identity ID    authenticate as the identity ID (unix-user:NAME); else the first
  *   respond TEXT   the answer to the next prompt (the rest of the line, maybe empty)
  *   cancel         cancel the session at the next prompt instead
  *   attempts N     start up to N sessions while they fail (default 1)
+ *   dismiss        answer the authentication with polkit's Cancelled error
+ *                  at once, as an agent does when the user closes its dialog
  *
  * What happens is written to stdout, one line per event; the cookie never is.
  */
@@ -28,6 +36,14 @@ static int script_len, script_pos;
 static const char *want_identity;
 static int attempts = 1;
 static GMainLoop *loop;
+static int serve, dismiss;
+
+static gboolean quit(gpointer data)
+{
+	(void)data;
+	g_main_loop_quit(loop);
+	return G_SOURCE_REMOVE;
+}
 
 static void out(const char *fmt, ...) G_GNUC_PRINTF(1, 2);
 static void out(const char *fmt, ...)
@@ -92,6 +108,8 @@ static void on_completed(PolkitAgentSession *s, gboolean gained, gpointer data)
 		return;
 	}
 	g_task_return_boolean(a->task, TRUE);
+	if (serve)
+		g_timeout_add(300, quit, NULL);
 	g_object_unref(a->task);
 	g_object_unref(a->identity);
 	g_free(a->cookie);
@@ -122,6 +140,14 @@ static void initiate(PolkitAgentListener *l, const gchar *action_id, const gchar
 		if (want_identity && !strcmp(s, want_identity))
 			pick = i->data;
 		g_free(s);
+	}
+	if (dismiss) {
+		GTask *t = g_task_new(l, cancellable, callback, user_data);
+		out("dismissing");
+		g_task_return_new_error(t, POLKIT_ERROR, POLKIT_ERROR_CANCELLED, "Dismissed by the test");
+		g_object_unref(t);
+		g_timeout_add(300, quit, NULL);
+		return;
 	}
 	Auth *a = g_new0(Auth, 1);
 	a->task = g_task_new(l, cancellable, callback, user_data);
@@ -166,8 +192,15 @@ static void checked(GObject *src, GAsyncResult *res, gpointer data)
 
 int main(int argc, char **argv)
 {
+	pid_t pid = getpid();
+	if (argc == 4 && !strcmp(argv[1], "--serve")) {
+		serve = 1;
+		pid = atoi(argv[2]);
+		argv++;
+		argc--;
+	}
 	if (argc != 3) {
-		fprintf(stderr, "usage: testagent ACTION SCRIPT\n");
+		fprintf(stderr, "usage: testagent ACTION SCRIPT | --serve PID SCRIPT\n");
 		return 2;
 	}
 	gchar *text = NULL;
@@ -180,6 +213,8 @@ int main(int argc, char **argv)
 	for (gchar **l = lines; *l; l++) {
 		if (g_str_has_prefix(*l, "identity "))
 			want_identity = *l + 9;
+		else if (!strcmp(*l, "dismiss"))
+			dismiss = 1;
 		else if (g_str_has_prefix(*l, "attempts "))
 			attempts = atoi(*l + 9);
 		else if (g_str_has_prefix(*l, "respond ") || !strcmp(*l, "respond") || !strcmp(*l, "cancel"))
@@ -188,13 +223,20 @@ int main(int argc, char **argv)
 
 	loop = g_main_loop_new(NULL, FALSE);
 	GError *error = NULL;
-	PolkitSubject *subject = polkit_unix_process_new_for_owner(getpid(), 0, getuid());
+	PolkitSubject *subject = polkit_unix_process_new_for_owner(pid, 0, getuid());
 	PolkitAgentListener *listener = g_object_new(test_listener_get_type(), NULL);
 	gpointer handle = polkit_agent_listener_register(listener, POLKIT_AGENT_REGISTER_FLAGS_NONE, subject,
 							 "/org/authhelpers/TestAgent", NULL, &error);
 	if (!handle) {
 		out("register failed: %s", error->message);
 		return 1;
+	}
+	if (serve) {
+		out("registered");
+		g_file_set_contents("/tmp/agent.ready", "", 0, NULL);
+		g_main_loop_run(loop);
+		polkit_agent_listener_unregister(handle);
+		return 0;
 	}
 	PolkitAuthority *authority = polkit_authority_get_sync(NULL, &error);
 	if (!authority) {

@@ -43,11 +43,12 @@ them), makes them a good fit for a strict-compatibility port.
 
 ## Status
 
-Phases 1 to 3 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
+Phases 1 to 4 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
 byte for byte in every `utmp` and `wtmp` record it writes; `unix_chkpwd`, which
 matches C's answer, output and syslog messages for every kind of hash, caller and
-input tried; and `polkit-agent-helper-1`, which matches C end to end, from the
-agent's prompts to polkitd's verdict.
+input tried; `polkit-agent-helper-1`, which matches C end to end, from the agent's
+prompts to polkitd's verdict; and `pkexec`, which matches C in what it asks polkitd,
+what it prints and logs, and what the program it runs gets.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -106,10 +107,40 @@ agent's prompts to polkitd's verdict.
 
   Mutation check: 31 of 32 changes caught. The one missed is the 100 ms pause
   before exiting, which only gives the agent time to read.
+- **`pkexec`:** 104 cases in 5 differential tests. Each pkexec is installed setuid
+  root over `/usr/bin/pkexec` in the namespace, with the reference polkitd, Gentoo's
+  `org.freedesktop.policykit.exec` action, test actions and a rule that logs every
+  check's details (so what pkexec asks polkitd is compared too). It's run as a user
+  by a shell on its own terminal (`tests/tools/ttyrun.c`), which types answers at
+  prompts; the program it runs prints its arguments, ids, directory, environment,
+  descriptors, signal state and umask. They cover:
+  - misuse: every option and its errors, unknown and oversized users, missing,
+    relative, looping and too-long program paths, not setuid, a dead caller
+  - programs: actions found by path, by real path (symlinks) and by Gentoo's
+    fallback, by first argument, the generic action and its messages (with long
+    command lines shortened), other users and their groups, login shells, homes
+    that don't exist, `--keep-cwd`, programs that can't be run
+  - the environment: what's kept, checked (`SHELL` against `/etc/shells`,
+    suspicious values) and dropped, `DISPLAY` and `XAUTHORITY` for GUI actions,
+    open descriptors, closed stdin, umask and ignored signals
+  - the PAM session: its environment (and `XDG_RUNTIME_DIR`'s owner check),
+    failures, a module that talks (C aborts, and the port the same way), and
+    Gentoo's real session stack
+  - authentication: right, wrong and abandoned passwords at pkexec's own text
+    agent with Gentoo's real PAM, `auth_self`, an agent of the caller's that
+    answers, cancels or dismisses (exit 126), no agent, no terminal, a caller
+    killed while polkitd decides, no polkitd, no bus
+
+  Mutation check: 40 of 43 changes caught. The other three can't change behavior:
+  GLib's home directory already honors `$HOME`, polkitd never passes an empty
+  `allow_gui`, and `GIO_USE_VFS` only matters with gvfs installed.
 - **The harness** captures syslog (a socket bound over `/dev/log`) and fakes
   `time()` and `sleep()` (which returns at once and is logged); `runpty` can feed
-  stdin through a pipe and send signals while the program waits on it.
-- **Quirks:** fifteen, in QUIRKS.md. For `utempter`: errors are silent in Gentoo's
+  stdin through a pipe and send signals while the program waits on it. `ttyrun`
+  runs a program on its own controlling terminal and types at its prompts
+  (waiting for echo to go off before a password, as a person would); a failed
+  comparison prints both outputs in full.
+- **Quirks:** twenty-one, in QUIRKS.md, and one deliberate difference. For `utempter`: errors are silent in Gentoo's
   build, a `wtmp` that can't be written is ignored, and `del` records keep the
   user's name. For `unix_chkpwd`: BSDi hashes and MD5 salts over 8 bytes never
   match, bigcrypt ignores bytes past 128, valid bytes after a DES hash are kept,
@@ -118,7 +149,12 @@ agent's prompts to polkitd's verdict.
   `polkit-agent-helper-1`: a PAM message with no text aborts it, a module that
   clears the user crashes it, answers over 510 bytes run into the next prompt,
   one error message has no newline, and `--socket-activated` on a non-socket
-  fails silently.
+  fails silently. For `pkexec`: the PAM session is never closed, a session module
+  that talks aborts it, the session's environment overrides pkexec's, `--` isn't
+  an option, one oversized `passwd` entry breaks user lookups, and `XAUTHORITY`
+  defaults to the caller's `$HOME`. The difference: when the target's login shell
+  is found through `PATH`, C hands it freed memory as `argv[0]` (a use after
+  free); the port hands it the shell's name.
 
 The references are the release tarballs from Gentoo's distfiles, each imported into
 its own git repository next to this one with the ebuild's patches and `src_prepare`
@@ -185,7 +221,8 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
   - **polkit:** a private system bus (`dbus-daemon`) with the reference `polkitd` on
     it and test rules and actions. The helper, installed setuid in the namespace,
     is driven by a real agent (`tests/tools/testagent.c`, on libpolkit-agent-1).
-    `pkexec` runs with its own text agent, on a pty.
+    `pkexec` runs from a shell on its own terminal (`tests/tools/ttyrun.c`), with
+    its own text agent or the test agent serving the shell.
 - **Hostile input:** oversized and malformed arguments, environment variables
   (`PATH`, `SHELL`, `XAUTHORITY`, `GCONV_PATH` and friends), closed or odd
   standard descriptors, conversation lines that are too long or never end, and a
@@ -202,7 +239,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
    caller checks, expiry, and its syslog messages.
 3. **`polkit-agent-helper-1` (done, 2026-12-11):** the private bus with the reference `polkitd`, the
    PAM conversation over stdin and stdout, and the response to polkitd.
-4. **`pkexec`:** argument and environment handling, the action lookup (with Gentoo's
+4. **`pkexec` (done, 2026-12-11):** argument and environment handling, the action lookup (with Gentoo's
    fallback), the authorization check, the text agent, the PAM session and the exec.
 5. **Hostile input** across all four, and the setuid tier on the test VM.
 6. **Packaging:** three ebuilds that build Gentoo's packages and install the Rust

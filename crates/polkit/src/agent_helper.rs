@@ -17,6 +17,8 @@
 
 #![cfg_attr(not(test), no_main)]
 
+// Shared with pkexec, which uses other parts.
+#[allow(dead_code)]
 mod sys;
 
 use core::ffi::{CStr, c_char, c_int, c_void};
