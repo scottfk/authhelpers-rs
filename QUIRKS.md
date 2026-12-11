@@ -103,6 +103,12 @@ that pins it down. Fixing one is a deliberate change of its own (see CONTRIBUTIN
   `XAUTHORITY` unset, a GUI program gets `$HOME/.Xauthority` from the caller's
   environment, unchecked (`HOME=/` gives `/.Xauthority`). Test: `environment`
   (`xauth_from_home`, `home_slash_only`).
+- **A polkitd reply of the wrong type hangs pkexec** (low; libpolkit-gobject-1's
+  synchronous calls): if `EnumerateActions` or `CheckAuthorization` answers with
+  the wrong signature, pkexec waits for ever (the caller can still kill it, as
+  its real uid). Only a broken or impostor polkitd, which would need the system
+  bus name, can do it. Test: `odd_polkitd` (`odd_enum_wrongtype`,
+  `odd_check_wrongtype`, killed after 5 seconds).
 
 ## Where the port differs
 

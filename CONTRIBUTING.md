@@ -59,7 +59,10 @@ make fmt            # cargo fmt
 ```
 
 **Before sending a PR, please make sure `make check`, `make clippy` and `make fmt` are
-clean.** `make vmcheck` runs the setuid tier and needs the test VM.
+clean.** `make vmcheck` runs the setuid tier (`tools/vmcheck.sh`) and needs a test VM with
+polkit, Linux-PAM, libutempter and dbus installed, Guest Additions, and a guest
+login that may use sudo (`VM` and `VBOX_GUEST_PW` name them); it changes the VM
+(a test user, a test action and rule), so use one you can throw away.
 
 ### Differential tests
 

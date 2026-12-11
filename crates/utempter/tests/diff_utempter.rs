@@ -233,3 +233,26 @@ fn files() {
     // utmp is a directory.
     check(case("utmp_dir", &[]).setup("mount -t tmpfs tmpfs /run && mkdir /run/utmp").args(&["add"]));
 }
+
+/// Started badly (see `difftest::hostile`): installed setgid utmp as on Gentoo,
+/// run by alice on her own pty.
+#[test]
+fn hostile() {
+    let huge = vec![b'h'; 131071];
+    let env = &["PATH=/usr/bin:/bin"];
+    let parsed = [
+        difftest::Hostile::with("host_huge", &[b"utempter", b"add", &huge], env),
+        difftest::Hostile::with("host_newline", &[b"utempter", b"add", b"a\nb"], env),
+        difftest::Hostile::with("host_not_utf8", &[b"utempter", b"add", b"\xff\xfe"], env),
+        difftest::Hostile::with("op_huge", &[b"utempter", &huge], env),
+    ];
+    let all = difftest::hostile("utempter", &["add", "host"], env);
+    for h in all.into_iter().chain(parsed) {
+        let c = case(&format!("hostile_{}", h.name), &["-O", "1000", "-U", "1000:1000"])
+            .prog_via_env()
+            .setup(&format!("cp \"$PROG\" /tmp/ut && chgrp {UTMP_GID} /tmp/ut && chmod 2711 /tmp/ut"))
+            .normalize(real_times);
+        let (c, w) = h.apply(c, "/tmp/ut");
+        check(c.wrapper(&w));
+    }
+}
