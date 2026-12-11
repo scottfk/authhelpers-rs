@@ -63,6 +63,9 @@ clean.** `make vmcheck` runs the setuid tier (`tools/vmcheck.sh`) and needs a te
 polkit, Linux-PAM, libutempter and dbus installed, Guest Additions, and a guest
 login that may use sudo (`VM` and `VBOX_GUEST_PW` name them); it changes the VM
 (a test user, a test action and rule), so use one you can throw away.
+`tools/vmcheck.sh rehearse` installs the `contrib/gentoo` ebuilds there through its
+localrepo and runs the setuid tier before, after, after a reboot and after going back
+to C; it also needs network access and about 40 minutes.
 
 ### Differential tests
 
