@@ -1,0 +1,352 @@
+//! authhelpers-rs's differential test harness.
+//!
+//! A [`Case`] runs the C reference and the port the same way, one after the other,
+//! and [`check`] compares everything they did: exit status (or the signal that ended
+//! the process), stdout, stderr, and the files the case names.
+//!
+//! Each run is in private user, mount and pid namespaces (`unshare`), with root and
+//! the user's subordinate ids mapped (`--map-auto`: uids and gids 1 to 65536), so a
+//! case can run its program as root or as any user. In the namespace:
+//!
+//! - the case's own directory, `target/difftest/<case>.<c|rust>`, is also `/tmp`, so
+//!   the paths a program sees are the same on both sides;
+//! - `/dev/pts` is a new devpts instance, so ptys are numbered from 0;
+//! - the files the case gives are written to its directory first, and its setup
+//!   script (with `/bin/sh`) binds them where they belong and sets their owners;
+//! - `tests/tools/fakeclock.c` is preloaded: `gettimeofday()` is a fixed sequence.
+//!   (Not where the program runs with an effective gid other than its real one, as
+//!   it would setgid: the kernel marks that secure, and glibc ignores `LD_PRELOAD`.
+//!   Such cases normalize what depends on the time; see [`Case::normalize`].)
+//!
+//! The program runs as the shell's child (the shell is pid 1, and stays: bash would
+//! otherwise `exec` the last command), with the case's
+//! wrapper in front of it (`runpty` and its options, for one). The pid namespace
+//! dies with `unshare`, so nothing a run starts outlives it. With
+//! `DIFFTEST_KEEP=1`, the case directories are kept after a run.
+
+use std::ffi::OsString;
+use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long a run may take before it's killed and the case fails.
+const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Which implementation a run is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Imp {
+    C,
+    Rust,
+}
+
+impl Imp {
+    /// The suffix of the case's directory.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Imp::C => "c",
+            Imp::Rust => "rust",
+        }
+    }
+}
+
+/// The workspace's root.
+pub fn workspace() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// The directory the C references are in: `$AUTHHELPERS_REFERENCES`, or the
+/// workspace's parent.
+pub fn references() -> PathBuf {
+    std::env::var_os("AUTHHELPERS_REFERENCES").map(PathBuf::from).unwrap_or_else(|| workspace().join(".."))
+}
+
+/// `target/`, for the tools and the case directories.
+fn target() -> PathBuf {
+    workspace().join("target")
+}
+
+/// A test tool from `tests/tools/`, compiled once per test process into
+/// `target/difftest-tools/`: `name.c` as `name`, or as `name.so` with `shared`.
+pub fn tool(name: &str, shared: bool) -> PathBuf {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    let dir = target().join("difftest-tools");
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = workspace().join("tests/tools").join(format!("{name}.c"));
+    let out = dir.join(if shared { format!("{name}.so") } else { name.to_string() });
+    let fresh = |o: &Path| {
+        let (Ok(a), Ok(b)) = (std::fs::metadata(o), std::fs::metadata(&src)) else { return false };
+        a.modified().unwrap() >= b.modified().unwrap()
+    };
+    if !fresh(&out) {
+        let tmp = dir.join(format!(".{name}.{}", std::process::id()));
+        let mut cc = Command::new("cc");
+        cc.args(["-O2", "-Wall", "-Werror", "-o"]).arg(&tmp).arg(&src);
+        if shared {
+            cc.args(["-shared", "-fPIC", "-ldl"]);
+        }
+        let st = cc.status().expect("cc");
+        assert!(st.success(), "compiling {}", src.display());
+        std::fs::rename(&tmp, &out).unwrap();
+    }
+    out
+}
+
+/// One differential case.
+#[derive(Debug, Clone)]
+pub struct Case {
+    pub name: String,
+    /// The program, C's and the port's.
+    pub progs: (PathBuf, PathBuf),
+    /// What runs in front of the program (`runpty -m ro --`, `setpriv ...`).
+    pub wrapper: Vec<OsString>,
+    pub args: Vec<OsString>,
+    pub env: Vec<(String, String)>,
+    /// Written to the case's directory before the run: name, contents, mode.
+    pub files: Vec<(String, Vec<u8>, u32)>,
+    /// Shell commands run as root in the namespace before the program.
+    pub setup: String,
+    /// Files of the case's directory compared after the run.
+    pub compare: Vec<String>,
+    pub stdin: Vec<u8>,
+    /// Applied to each compared file of both runs before they're compared, for
+    /// what can't be the same (times where the fake clock can't be preloaded).
+    pub normalize: Option<fn(&mut Vec<u8>)>,
+}
+
+impl Case {
+    pub fn new(name: &str, progs: (PathBuf, PathBuf)) -> Case {
+        Case {
+            name: name.into(),
+            progs,
+            wrapper: Vec::new(),
+            args: Vec::new(),
+            env: Vec::new(),
+            files: Vec::new(),
+            setup: String::new(),
+            compare: Vec::new(),
+            stdin: Vec::new(),
+            normalize: None,
+        }
+    }
+
+    pub fn wrapper<S: AsRef<std::ffi::OsStr>>(mut self, w: &[S]) -> Case {
+        self.wrapper.extend(w.iter().map(|s| s.as_ref().to_owned()));
+        self
+    }
+
+    pub fn args<S: AsRef<std::ffi::OsStr>>(mut self, a: &[S]) -> Case {
+        self.args.extend(a.iter().map(|s| s.as_ref().to_owned()));
+        self
+    }
+
+    pub fn env(mut self, k: &str, v: &str) -> Case {
+        self.env.push((k.into(), v.into()));
+        self
+    }
+
+    pub fn file(mut self, name: &str, data: &[u8], mode: u32) -> Case {
+        self.files.retain(|f| f.0 != name);
+        self.files.push((name.into(), data.to_vec(), mode));
+        self
+    }
+
+    pub fn setup(mut self, s: &str) -> Case {
+        self.setup.push_str(s);
+        self.setup.push('\n');
+        self
+    }
+
+    pub fn compare(mut self, names: &[&str]) -> Case {
+        self.compare.extend(names.iter().map(|s| s.to_string()));
+        self
+    }
+
+    pub fn normalize(mut self, f: fn(&mut Vec<u8>)) -> Case {
+        self.normalize = Some(f);
+        self
+    }
+
+    pub fn stdin(mut self, data: &[u8]) -> Case {
+        self.stdin = data.to_vec();
+        self
+    }
+}
+
+/// What one run did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    /// `exit N` or `signal N`.
+    pub status: String,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    /// The compared files' contents (`None` if missing).
+    pub files: Vec<(String, Option<Vec<u8>>)>,
+}
+
+impl Outcome {
+    pub fn file(&self, name: &str) -> Option<&[u8]> {
+        self.files.iter().find(|f| f.0 == name).and_then(|f| f.1.as_deref())
+    }
+
+    pub fn stderr_str(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
+}
+
+fn case_dir(name: &str, imp: Imp) -> PathBuf {
+    target().join("difftest").join(format!("{name}.{}", imp.tag()))
+}
+
+/// Runs one implementation of the case.
+pub fn run(case: &Case, imp: Imp) -> Outcome {
+    let dir = case_dir(&case.name, imp);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    for (name, data, mode) in &case.files {
+        let p = dir.join(name);
+        std::fs::write(&p, data).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(*mode)).unwrap();
+    }
+    let prog = match imp {
+        Imp::C => &case.progs.0,
+        Imp::Rust => &case.progs.1,
+    };
+    assert!(prog.exists(), "{} missing (run tools/build-reference.sh?)", prog.display());
+
+    let script = format!(
+        "mount --bind \"$CASE\" /tmp\n\
+         mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts /dev/pts\n\
+         mount --bind /dev/pts/ptmx /dev/ptmx\n\
+         {}\n\
+         \"$@\"\n\
+         exit $?\n",
+        case.setup
+    );
+    let mut cmd = Command::new("unshare");
+    cmd.args([
+        "--user",
+        "--map-root-user",
+        "--map-auto",
+        "--mount",
+        "--pid",
+        "--fork",
+        "--kill-child",
+        "--mount-proc",
+        "--",
+        "/bin/sh",
+        "-c",
+    ]);
+    cmd.arg(script).arg("sh").args(&case.wrapper).arg(prog).args(&case.args);
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("LC_ALL", "C")
+        .env("CASE", &dir)
+        .env("LD_PRELOAD", tool("fakeclock", true));
+    for (k, v) in &case.env {
+        cmd.env(k, v);
+    }
+    cmd.current_dir(&dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("unshare");
+    let mut stdin = child.stdin.take().unwrap();
+    let input = case.stdin.clone();
+    let feeder = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let mut out = child.stdout.take().unwrap();
+    let out_reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = out.read_to_end(&mut v);
+        v
+    });
+    let mut err = child.stderr.take().unwrap();
+    let err_reader = std::thread::spawn(move || {
+        let mut v = Vec::new();
+        let _ = err.read_to_end(&mut v);
+        v
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break st;
+        }
+        if start.elapsed() > RUN_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{}: {} timed out", case.name, imp.tag());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    feeder.join().unwrap();
+    let outcome = Outcome {
+        status: match (status.code(), status.signal()) {
+            (Some(c), _) => format!("exit {c}"),
+            (_, Some(s)) => format!("signal {s}"),
+            _ => "unknown".into(),
+        },
+        stdout: out_reader.join().unwrap(),
+        stderr: err_reader.join().unwrap(),
+        files: case
+            .compare
+            .iter()
+            .map(|f| {
+                let mut data = std::fs::read(dir.join(f)).ok();
+                if let (Some(d), Some(n)) = (data.as_mut(), case.normalize) {
+                    n(d);
+                }
+                (f.clone(), data)
+            })
+            .collect(),
+    };
+    if std::env::var_os("DIFFTEST_KEEP").is_none() {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    outcome
+}
+
+/// Where two byte strings first differ, with some context.
+pub fn first_diff(a: &[u8], b: &[u8]) -> String {
+    let i = a.iter().zip(b).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+    let ctx = |v: &[u8]| {
+        let s = i.saturating_sub(32);
+        let e = (i + 32).min(v.len());
+        format!("{:02x?}", &v[s..e])
+    };
+    format!(
+        "first difference at byte {i} (lengths {} and {})\n--- C\n{}\n--- Rust\n{}",
+        a.len(),
+        b.len(),
+        ctx(a),
+        ctx(b)
+    )
+}
+
+/// Runs both implementations and asserts they did the same; returns C's outcome.
+pub fn check(case: Case) -> Outcome {
+    let c = run(&case, Imp::C);
+    let r = run(&case, Imp::Rust);
+    assert_eq!(c.status, r.status, "{}: exit status (C stderr: {})", case.name, c.stderr_str());
+    assert!(c.stdout == r.stdout, "{}: stdout: {}", case.name, first_diff(&c.stdout, &r.stdout));
+    assert!(c.stderr == r.stderr, "{}: stderr: {}", case.name, first_diff(&c.stderr, &r.stderr));
+    for ((name, cf), (_, rf)) in c.files.iter().zip(&r.files) {
+        match (cf, rf) {
+            (Some(a), Some(b)) => assert!(a == b, "{}: {name}: {}", case.name, first_diff(a, b)),
+            _ => assert_eq!(cf.is_some(), rf.is_some(), "{}: {name} exists on one side only", case.name),
+        }
+    }
+    // One line per case, for reviewing what the cases reach.
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(target().join("difftest/summary.txt"))
+    {
+        let sizes: Vec<String> =
+            c.files.iter().map(|(n, d)| format!("{n}={}", d.as_ref().map_or(-1, |d| d.len() as i64))).collect();
+        let line =
+            format!("{} {} out={} err={} {}\n", case.name, c.status, c.stdout.len(), c.stderr.len(), sizes.join(" "));
+        // One write, so lines from parallel tests don't interleave (O_APPEND).
+        let _ = f.write_all(line.as_bytes());
+    }
+    c
+}
