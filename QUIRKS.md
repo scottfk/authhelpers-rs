@@ -19,6 +19,38 @@ that pins it down. Fixing one is a deliberate change of its own (see CONTRIBUTIN
   caller, where `login` and most others clear it. Test: `add_and_del`
   (`del_root`, `del_alice`).
 
+## unix_chkpwd (Linux-PAM 1.7.4, unix_chkpwd.c and passverify.c)
+
+- **A BSDi extended-DES hash never matches** (low; `verify_pwd_hash()`). A hash of
+  13 bytes or more that doesn't start with `$` goes to `bigcrypt()`, and a BSDi
+  hash (`_` and 19 more) is one: `bigcrypt()` keeps 13 bytes of libcrypt's 20-byte
+  answer, so even the right password fails. Test: `hashes` (`hash_bsdi`).
+- **An MD5 hash with a salt longer than 8 bytes never matches** (low;
+  `crypt_md5()`): pam_unix's own MD5-crypt uses at most 8 bytes of salt, so the
+  hash it makes never equals one stored with a longer salt, even one made right for
+  it. Test: `hashes` (`hash_md5_salt9`, `hash_md5_longsalt`).
+- **bigcrypt ignores everything past 128 bytes** (low; `bigcrypt()`): 16 segments
+  of 8, so any password that starts with the right 128 bytes matches. Test:
+  `hashes` (`big16_129`, `big16_200`).
+- **What follows a DES hash decides whether it's dropped** (low;
+  `strip_hpux_aging()`): past the 13th byte, a hash is cut at the first byte
+  outside the crypt alphabet (HP-UX's `,` and aging), but bytes inside it are
+  kept, so the hash never matches. Test: `odd_hashes_and_users` (`odd_hpux`,
+  `odd_des_suffix`).
+- **A password pam_unix didn't end with a NUL counts as blank** (low;
+  `pam_read_passwords()`): with no NUL in the first 513 bytes (or none before end
+  of file), the helper logs "no password supplied" and checks an empty password.
+  With `nullok`, an account whose stored password is empty then accepts it. Test:
+  `input` (`in_no_nul_nullok`, `in_513_no_nul_nullok`).
+- **A 512-byte password matches only pam_unix's own hashes** (low;
+  `verify_pwd_hash()`): the helper takes up to 512 bytes, but libcrypt refuses a
+  passphrase that long, so against a SHA-512, yescrypt or other libcrypt hash it
+  fails; against MD5-crypt or bigcrypt it works. Test: `hashes` (`sha512_512`),
+  `input` (`in_512`).
+- **A `warn` longer than `max` warns every day** (low; `check_shadow_expiry()`):
+  the warning period then starts at day -1, so `chkexpiry` prints the days left
+  from the first day on. Test: `expiry` (`expiry_e_warn_gt_max`).
+
 ## Where the port differs
 
 Nothing yet. Only differences nothing outside the program can observe belong here;
