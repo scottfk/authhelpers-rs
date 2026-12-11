@@ -28,7 +28,8 @@
 //! otherwise `exec` the last command), with the case's
 //! wrapper in front of it (`runpty` and its options, for one). The pid namespace
 //! dies with `unshare`, so nothing a run starts outlives it. With
-//! `DIFFTEST_KEEP=1`, the case directories are kept after a run.
+//! `DIFFTEST_KEEP=1`, the case directories are kept after a run; with
+//! `DIFFTEST_SHOW=NAME,...`, those cases' output is printed.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -76,6 +77,12 @@ fn target() -> PathBuf {
 /// A test tool from `tests/tools/`, compiled once per test process into
 /// `target/difftest-tools/`: `name.c` as `name`, or as `name.so` with `shared`.
 pub fn tool(name: &str, shared: bool) -> PathBuf {
+    tool_with(name, shared, &[])
+}
+
+/// [`tool`], compiled with more arguments (libraries, `pkg-config` output); the
+/// arguments must be the same at each call for a name.
+pub fn tool_with(name: &str, shared: bool, extra: &[&str]) -> PathBuf {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap();
     let dir = target().join("difftest-tools");
@@ -93,6 +100,7 @@ pub fn tool(name: &str, shared: bool) -> PathBuf {
         if shared {
             cc.args(["-shared", "-fPIC", "-ldl"]);
         }
+        cc.args(extra);
         let st = cc.status().expect("cc");
         assert!(st.success(), "compiling {}", src.display());
         std::fs::rename(&tmp, &out).unwrap();
@@ -120,6 +128,11 @@ pub struct Case {
     /// Applied to each compared file of both runs before they're compared, for
     /// what can't be the same (times where the fake clock can't be preloaded).
     pub normalize: Option<fn(&mut Vec<u8>)>,
+    /// Applied to stdout, stderr and syslog of both runs before they're compared.
+    pub normalize_output: Option<fn(&mut Vec<u8>)>,
+    /// The program isn't run itself: the wrapper and arguments are, with the
+    /// program's path in `$PROG` for the setup to put in place.
+    pub prog_via_env: bool,
     /// Capture and compare syslog.
     pub syslog: bool,
 }
@@ -137,6 +150,8 @@ impl Case {
             compare: Vec::new(),
             stdin: Vec::new(),
             normalize: None,
+            normalize_output: None,
+            prog_via_env: false,
             syslog: false,
         }
     }
@@ -175,6 +190,16 @@ impl Case {
 
     pub fn normalize(mut self, f: fn(&mut Vec<u8>)) -> Case {
         self.normalize = Some(f);
+        self
+    }
+
+    pub fn normalize_output(mut self, f: fn(&mut Vec<u8>)) -> Case {
+        self.normalize_output = Some(f);
+        self
+    }
+
+    pub fn prog_via_env(mut self) -> Case {
+        self.prog_via_env = true;
         self
     }
 
@@ -229,6 +254,7 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
     for (name, data, mode) in &case.files {
         let p = dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, data).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(*mode)).unwrap();
     }
@@ -270,13 +296,18 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         "/bin/sh",
         "-c",
     ]);
-    cmd.arg(script).arg("sh").args(&case.wrapper).arg(prog).args(&case.args);
+    cmd.arg(script).arg("sh").args(&case.wrapper);
+    if !case.prog_via_env {
+        cmd.arg(prog);
+    }
+    cmd.args(&case.args);
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
         .env("LC_ALL", "C")
         .env("CASE", &dir)
         .env("LD_PRELOAD", tool("fakeclock", true))
-        .env("FAKECLOCK_LOG", "/tmp/clock.log");
+        .env("FAKECLOCK_LOG", "/tmp/clock.log")
+        .env("PROG", prog);
     for (k, v) in &case.env {
         cmd.env(k, v);
     }
@@ -346,7 +377,7 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         std::thread::sleep(Duration::from_millis(2));
     };
     feeder.join().unwrap();
-    let outcome = Outcome {
+    let mut outcome = Outcome {
         status: match (status.code(), status.signal()) {
             (Some(c), _) => format!("exit {c}"),
             (_, Some(s)) => format!("signal {s}"),
@@ -370,6 +401,11 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
             })
             .collect(),
     };
+    if let Some(f) = case.normalize_output {
+        f(&mut outcome.stdout);
+        f(&mut outcome.stderr);
+        f(&mut outcome.syslog);
+    }
     if std::env::var_os("DIFFTEST_KEEP").is_none() {
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -406,6 +442,17 @@ pub fn check(case: Case) -> Outcome {
             (Some(a), Some(b)) => assert!(a == b, "{}: {name}: {}", case.name, first_diff(a, b)),
             _ => assert_eq!(cf.is_some(), rf.is_some(), "{}: {name} exists on one side only", case.name),
         }
+    }
+    // DIFFTEST_SHOW=NAME,...: what those cases did (C's run), on stderr.
+    if std::env::var("DIFFTEST_SHOW").is_ok_and(|v| v.split(',').any(|n| n == case.name)) {
+        eprintln!(
+            "=== {} {}\n--- stdout\n{}--- stderr\n{}--- syslog\n{}",
+            case.name,
+            c.status,
+            String::from_utf8_lossy(&c.stdout),
+            c.stderr_str(),
+            c.syslog_str()
+        );
     }
     // One line per case, for reviewing what the cases reach.
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(target().join("difftest/summary.txt"))

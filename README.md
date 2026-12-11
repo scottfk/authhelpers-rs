@@ -43,10 +43,11 @@ them), makes them a good fit for a strict-compatibility port.
 
 ## Status
 
-Phases 1 and 2 of 6 are done (2026-12-11): the harness, `utempter`, which matches C
-byte for byte in every `utmp` and `wtmp` record it writes, and `unix_chkpwd`, which
+Phases 1 to 3 of 6 are done (2026-12-11): the harness; `utempter`, which matches C
+byte for byte in every `utmp` and `wtmp` record it writes; `unix_chkpwd`, which
 matches C's answer, output and syslog messages for every kind of hash, caller and
-input tried.
+input tried; and `polkit-agent-helper-1`, which matches C end to end, from the
+agent's prompts to polkitd's verdict.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -81,15 +82,43 @@ input tried.
   Mutation check: 48 of 50 changes caught. The other two can't change behavior:
   bigcrypt never reads past 128 bytes, and glibc reads `shadow`'s numbers as 32-bit,
   so the overflow guard on `max + inact` can't fire.
+- **`polkit-agent-helper-1`:** 90 cases in 10 differential tests. Each helper is
+  installed setuid root over `/usr/lib/polkit-1/polkit-agent-helper-1` in the
+  namespace, beside a private system bus with the reference `polkitd` on it. Most
+  cases run a test agent (built on libpolkit-agent-1, as KDE's is) as a user: it
+  asks polkitd for a test action, polkitd hands it a real cookie, and the agent
+  runs the helper and answers its prompts. They cover:
+  - right, wrong, empty and retried passwords, for admin and self actions, and
+    cancelling
+  - every conversation shape a PAM module can send, through a scripted module:
+    info, error, echoed and hidden prompts, several in one call, 0 to 33
+    messages, unknown styles, text with escapes and UTF-8, answers of 511, 512
+    and 600 bytes
+  - PAM failures in `auth` and `account`, a module that changes or clears the
+    user, and a message with no text (both crash C, and the port the same way)
+  - Gentoo's real `system-auth` stack against a test `shadow`: root, the user,
+    locked, expired and must-change accounts, an empty password, unknown users
+  - socket activation (`--socket-activated`, as systemd runs it), through a test
+    activator on `/run/polkit/agent-helper.socket`
+  - run directly: misuse (not setuid, wrong arguments, a terminal), the cookie on
+    the command line or stdin at every length and shape, the environment it
+    passes to PAM, and no polkitd or no bus at all
+
+  Mutation check: 31 of 32 changes caught. The one missed is the 100 ms pause
+  before exiting, which only gives the agent time to read.
 - **The harness** captures syslog (a socket bound over `/dev/log`) and fakes
   `time()` and `sleep()` (which returns at once and is logged); `runpty` can feed
   stdin through a pipe and send signals while the program waits on it.
-- **Quirks:** ten, in QUIRKS.md. For `utempter`: errors are silent in Gentoo's
+- **Quirks:** fifteen, in QUIRKS.md. For `utempter`: errors are silent in Gentoo's
   build, a `wtmp` that can't be written is ignored, and `del` records keep the
   user's name. For `unix_chkpwd`: BSDi hashes and MD5 salts over 8 bytes never
   match, bigcrypt ignores bytes past 128, valid bytes after a DES hash are kept,
   a password without a NUL counts as blank, 512-byte passwords match only pam_unix's
-  own hashes, and a `warn` longer than `max` warns every day.
+  own hashes, and a `warn` longer than `max` warns every day. For
+  `polkit-agent-helper-1`: a PAM message with no text aborts it, a module that
+  clears the user crashes it, answers over 510 bytes run into the next prompt,
+  one error message has no newline, and `--socket-activated` on a non-socket
+  fails silently.
 
 The references are the release tarballs from Gentoo's distfiles, each imported into
 its own git repository next to this one with the ebuild's patches and `src_prepare`
@@ -150,12 +179,13 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
   - **`unix_chkpwd`** checks passwords against a fake `/etc/shadow` (every hash
     method, locked, expired and empty passwords, malformed entries), called as root
     and as other users.
-  - **PAM** goes through [pam_wrapper](https://cwrap.org/pam_wrapper.html) with
-    scripted modules, so no real password is involved.
+  - **PAM:** the namespace's own `/etc/pam.d`, with either a scripted test module
+    (`tests/tools/pam_script.c`) or Gentoo's real stack against a test `shadow`,
+    so no real password is involved.
   - **polkit:** a private system bus (`dbus-daemon`) with the reference `polkitd` on
-    it and test rules and actions. The helper is driven as an agent drives it: the
-    cookie and the conversation on its stdin and stdout. `pkexec` runs with its own
-    text agent, on a pty.
+    it and test rules and actions. The helper, installed setuid in the namespace,
+    is driven by a real agent (`tests/tools/testagent.c`, on libpolkit-agent-1).
+    `pkexec` runs with its own text agent, on a pty.
 - **Hostile input:** oversized and malformed arguments, environment variables
   (`PATH`, `SHELL`, `XAUTHORITY`, `GCONV_PATH` and friends), closed or odd
   standard descriptors, conversation lines that are too long or never end, and a
@@ -166,11 +196,11 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
 
 ## Roadmap
 
-1. **Groundwork and `utempter` (done, 2026-12-11):** the workspace, the harness (namespaces, pam_wrapper,
-   syslog capture), FFI basics, then `utempter` complete.
+1. **Groundwork and `utempter` (done, 2026-12-11):** the workspace, the harness
+   (namespaces, a pty runner, a fake clock), FFI basics, then `utempter` complete.
 2. **`unix_chkpwd` (done, 2026-12-11):** `/etc/shadow` lookup, the hash check through libcrypt, the
    caller checks, expiry, and its syslog messages.
-3. **`polkit-agent-helper-1`:** the private bus with the reference `polkitd`, the
+3. **`polkit-agent-helper-1` (done, 2026-12-11):** the private bus with the reference `polkitd`, the
    PAM conversation over stdin and stdout, and the response to polkitd.
 4. **`pkexec`:** argument and environment handling, the action lookup (with Gentoo's
    fallback), the authorization check, the text agent, the PAM session and the exec.

@@ -2,6 +2,7 @@
 # build-reference.sh - build the C references (polkit, Linux-PAM, libutempter) as Gentoo builds them, for the differential tests
 #
 # 20261211 - Created by Claude (claude.ai, Anthropic) - scottfk
+# 20261211 - polkit: __FILE__ as in Gentoo's build (../polkit-128/src/...) - Claude - scottfk
 #
 # Usage: tools/build-reference.sh [polkit|Linux-PAM|libutempter]...
 #
@@ -57,7 +58,13 @@ build_polkit() {
 	fi
 	cd "$dir"
 	echo /build/ > .git/info/exclude
-	[[ -f build/build.ninja ]] || meson setup build \
+	# Gentoo builds in a sibling directory, so __FILE__ (in GLib's assertion
+	# messages) is ../polkit-128/src/...; build/ here would make it ../src/...
+	local prefix_map="-fmacro-prefix-map=../src/=../polkit-128/src/"
+	if [[ -f build/build.ninja ]] && ! grep -q -- "$prefix_map" build/meson-info/intro-buildoptions.json; then
+		rm -rf build
+	fi
+	[[ -f build/build.ninja ]] || CFLAGS="$CFLAGS $prefix_map" meson setup build \
 		--prefix=/usr --libdir=lib64 --sysconfdir=/etc --localstatedir=/var \
 		--buildtype=plain -Db_ndebug=if-release \
 		-Dauthfw=pam -Dexamples=false -Dgtk_doc=false -Dman=false -Dos_type=gentoo \
