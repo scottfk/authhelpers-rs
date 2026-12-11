@@ -1,0 +1,19 @@
+authhelpers-rs is three ports, each under the license of the upstream code it
+ports. The full texts are in LICENSES/.
+
+crates/polkit (pkexec, polkit-agent-helper-1)
+    Ported from polkit, GNU Lesser General Public License, version 2 or (at your
+    option) any later version: LICENSES/LGPL-2.0-or-later.txt.
+
+crates/pam (unix_chkpwd)
+    Ported from Linux-PAM's unix_chkpwd.c and passverify.c, under Linux-PAM's
+    BSD-style license (LICENSES/Linux-PAM.txt) or, ALTERNATIVELY, the GNU General
+    Public License, version 2 or later (LICENSES/GPL-2.0.txt).
+
+crates/utempter (utempter)
+    Ported from libutempter, GNU Lesser General Public License, version 2.1 or (at
+    your option) any later version: LICENSES/LGPL-2.1-or-later.txt.
+
+Everything else in this repository (the test harness, tools/, contrib/ and the
+documentation) is under the GNU Lesser General Public License, version 2.1 or (at
+your option) any later version, unless a file says otherwise.
