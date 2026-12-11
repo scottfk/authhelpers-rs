@@ -51,8 +51,9 @@ prompts to polkitd's verdict; and `pkexec`, which matches C in what it asks polk
 what it prints and logs, and what the program it runs gets. All four also match C
 when started badly or answered oddly, and installed for real on a test VM. Three Gentoo
 ebuilds (`contrib/gentoo`) build polkit, Linux-PAM and libutempter as Gentoo's ebuilds
-do and install the four programs over C's; they are rehearsed on the test VM. hydra
-still runs C: installing them there is scottfk's call.
+do and install the four programs over C's; they are rehearsed on the test VM. Since
+2026-12-11 hydra runs them (see [below](#how-hydra-uses-them)), and portwatch watches
+all three Gentoo packages.
 
 - **`utempter`:** 64 cases in 7 differential tests. They cover:
   - `add`, `add HOST` and `del`, as root and as a user with group `utmp`
@@ -201,6 +202,12 @@ program needs the same libraries and imports the same symbols as the installed o
 
 ### How hydra uses them
 
+Since 2026-12-11 hydra runs the three `_p9999` packages from localrepo, keyworded
+`~<pkg>-<version>_p9999 **` (every revision) with Gentoo's builds masked
+(`sys-auth/polkit::gentoo`, `sys-libs/pam::gentoo`, `sys-libs/libutempter::gentoo`).
+portwatch watches each Gentoo package as its own port (`polkit`, `pam`, `libutempter`)
+with its own baseline in `tools/GENTOO_EBUILD.<port>` and `tools/REFERENCE_TAG.<port>`.
+
 - **`pkexec`:** Claude's sessions run their root steps through it, and scottfk
   approves each one in KDE's polkit dialog. polkit's rules are the defaults, so the
   administrator is root.
@@ -227,7 +234,7 @@ license:
 | `crates/difftest/` | the differential test harness |
 | `tests/tools/` | the harness's C helpers: `runpty` (a pty master on stdin), `ttyrun` (a terminal that types at prompts), `fakeclock`, `testagent` (a polkit agent), `rawexec` (exact argv and environment), `fakepolkit` (an odd polkitd) |
 | `contrib/gentoo/` | the ebuilds: `sys-auth/polkit-128_p9999`, `sys-libs/pam-1.7.4_p9999`, `sys-libs/libutempter-1.2.1_p9999` |
-| `tools/` | the reference build and the VM rehearsal's check |
+| `tools/` | the reference build, the VM checks, and portwatch's per-package state (`GENTOO_EBUILD.<port>`, `REFERENCE_TAG.<port>`) |
 
 ## Testing
 
@@ -282,9 +289,7 @@ and their answers, the D-Bus requests to polkitd, and the files they leave.
    (`hydra-openrc-rs-test`, snapshot `authhelpers-rs-rehearsed`) with
    `tools/vmcheck.sh rehearse`: the setuid tier with C as installed, with the three
    packages from localrepo, again after a reboot, and with C emerged back: all four
-   identical. Still to come: installing on hydra (scottfk's call; `**` keywords and a
-   `package.mask` of `sys-auth/polkit::gentoo`, `sys-libs/pam::gentoo` and
-   `sys-libs/libutempter::gentoo`), and adding the packages to portwatch.
+   identical. Installed on hydra on 2026-12-11, and watched by portwatch.
 
 Not planned: the rest of polkit (`polkitd`, the libraries, `pkcheck`, `pkaction`,
 `pkttyagent`), the rest of Linux-PAM (the library, the modules, the other helpers),
