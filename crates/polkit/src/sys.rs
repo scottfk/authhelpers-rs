@@ -281,6 +281,22 @@ pub fn uids() -> (libc::uid_t, libc::uid_t) {
     unsafe { (libc::getuid(), libc::geteuid()) }
 }
 
+/// Dies of SIGSEGV, as C does where it reads through a NULL pointer: the
+/// signal's default action, unblocked (as the kernel forces it on a real fault),
+/// then raised; `abort()` if the process somehow survives.
+pub fn segfault() -> ! {
+    // SAFETY: plain calls on a local signal set; abort() doesn't return.
+    unsafe {
+        libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+        let mut set: libc::sigset_t = core::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGSEGV);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, core::ptr::null_mut());
+        libc::raise(libc::SIGSEGV);
+        libc::abort()
+    }
+}
+
 /// `isatty(fd)`.
 pub fn isatty(fd: c_int) -> bool {
     // SAFETY: plain call.

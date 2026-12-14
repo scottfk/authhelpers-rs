@@ -230,6 +230,11 @@ fn find_action_for_path(authority: gpointer, path: &[u8], argv1: Option<&[u8]>) 
     unsafe {
         let actions = sys::polkit_authority_enumerate_actions_sync(authority, core::ptr::null_mut(), &mut error);
         if actions.is_null() {
+            if error.is_null() {
+                // QUIRK: no actions at all is a NULL list with no error, and
+                // C's g_warning() reads error->message through the NULL.
+                sys::segfault();
+            }
             let m = sys::take_error_message(error);
             let m = cstring(&[&b"Error enumerating actions: "[..], &m].concat());
             sys::g_log(core::ptr::null(), sys::G_LOG_LEVEL_WARNING, c"%s".as_ptr(), m.as_ptr());
