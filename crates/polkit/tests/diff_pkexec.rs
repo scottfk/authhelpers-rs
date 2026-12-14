@@ -313,7 +313,13 @@ fn programs() {
 
 #[test]
 fn environment() {
-    for (name, vars, args) in [
+    const RAN: &str = "id=uid=0(root)";
+    const SHELL_REFUSED: &str = "The value for the SHELL variable was not found in the /etc/shells file";
+    let suspicious = |k: &str| format!("The value for environment variable {k} contains suspicious content");
+    // Each case: the variables (for pkexec only: the shell that runs it exports
+    // them), what's run, and what the terminal must show and mustn't.
+    let no_display: &[&str] = &["env DISPLAY=", "env XAUTHORITY="];
+    for (name, vars, args, wants, unwanted) in [
         (
             "env_kept",
             &[
@@ -325,6 +331,16 @@ fn environment() {
                 ("LINGUAS", "de fr"),
             ][..],
             &["/tmp/free"][..],
+            vec![
+                RAN.to_string(),
+                "env SHELL=/bin/sh\n".into(),
+                "env LANG=en_US.UTF-8\n".into(),
+                "env TERM=xterm-256color\n".into(),
+                "env COLORTERM=truecolor\n".into(),
+                "env LC_TIME=C\n".into(),
+                "env LINGUAS=de fr\n".into(),
+            ],
+            &[][..],
         ),
         (
             "env_dropped",
@@ -336,31 +352,74 @@ fn environment() {
                 ("IFS", "x"),
             ],
             &["/tmp/free"],
+            vec![RAN.into()],
+            &["env FOO=", "env LD_LIBRARY_PATH=", "env DBUS_SYSTEM_BUS_ADDRESS=", "env GCONV_PATH=", "env IFS="],
         ),
-        ("shell_bad", &[("SHELL", "/bin/zsh")], &["/tmp/free"]),
-        ("shell_listed", &[("SHELL", "/tmp/show")], &["/tmp/free"]),
-        ("shell_relative_env", &[("SHELL", "sh")], &["/tmp/free"]),
-        ("shell_empty", &[("SHELL", "")], &["/tmp/free"]),
-        ("shell_comment", &[("SHELL", "# /etc/shells")], &["/tmp/free"]),
-        ("term_slash", &[("TERM", "../../tmp/x")], &["/tmp/free"]),
-        ("term_dotdot", &[("TERM", "x..y")], &["/tmp/free"]),
-        ("lang_percent", &[("LANG", "%n%n")], &["/tmp/free"]),
-        ("lc_all_slash", &[("LC_ALL", "/tmp/locale")], &["/tmp/free"]),
-        ("empty_value", &[("TERM", "")], &["/tmp/free"]),
-        ("display_no_gui", &[("DISPLAY", ":0"), ("XAUTHORITY", "/home/alice/.Xauthority")], &["/tmp/free"]),
-        ("display_gui", &[("DISPLAY", ":0"), ("XAUTHORITY", "/home/alice/.Xauthority")], &["/tmp/gui"]),
-        ("display_empty_gui", &[("DISPLAY", ":0")], &["/tmp/nogui"]),
-        ("xauth_from_home", &[("DISPLAY", ":1"), ("HOME", "/somewhere/else")], &["/tmp/gui"]),
-        ("xauth_from_passwd", &[("DISPLAY", ":1")], &["/tmp/gui"]),
-        ("xauth_suspicious", &[("XAUTHORITY", "/tmp/%s")], &["/tmp/gui"]),
-        ("display_suspicious", &[("DISPLAY", "../x")], &["/tmp/gui"]),
-        ("home_slash_only", &[("DISPLAY", ":1"), ("HOME", "/")], &["/tmp/gui"]),
+        ("shell_bad", &[("SHELL", "/bin/zsh")], &["/tmp/free"], vec![SHELL_REFUSED.into()], &[RAN]),
+        (
+            "shell_listed",
+            &[("SHELL", "/tmp/show")],
+            &["/tmp/free"],
+            vec![RAN.into(), "env SHELL=/tmp/show\n".into()],
+            &[],
+        ),
+        ("shell_relative_env", &[("SHELL", "sh")], &["/tmp/free"], vec![SHELL_REFUSED.into()], &[RAN]),
+        ("shell_empty", &[("SHELL", "")], &["/tmp/free"], vec![SHELL_REFUSED.into()], &[RAN]),
+        ("shell_comment", &[("SHELL", "# /etc/shells")], &["/tmp/free"], vec![SHELL_REFUSED.into()], &[RAN]),
+        ("term_slash", &[("TERM", "../../tmp/x")], &["/tmp/free"], vec![suspicious("TERM")], &[RAN]),
+        ("term_dotdot", &[("TERM", "x..y")], &["/tmp/free"], vec![suspicious("TERM")], &[RAN]),
+        ("lang_percent", &[("LANG", "%n%n")], &["/tmp/free"], vec![suspicious("LANG")], &[RAN]),
+        ("lc_all_slash", &[("LC_ALL", "/tmp/locale")], &["/tmp/free"], vec![suspicious("LC_ALL")], &[RAN]),
+        ("empty_value", &[("TERM", "")], &["/tmp/free"], vec![RAN.into(), "env TERM=\n".into()], &[]),
+        (
+            "display_no_gui",
+            &[("DISPLAY", ":0"), ("XAUTHORITY", "/home/alice/.Xauthority")],
+            &["/tmp/free"],
+            vec![RAN.into()],
+            no_display,
+        ),
+        (
+            "display_gui",
+            &[("DISPLAY", ":0"), ("XAUTHORITY", "/home/alice/.Xauthority")],
+            &["/tmp/gui"],
+            vec![RAN.into(), "env DISPLAY=:0\n".into(), "env XAUTHORITY=/home/alice/.Xauthority\n".into()],
+            &[],
+        ),
+        ("display_empty_gui", &[("DISPLAY", ":0")], &["/tmp/nogui"], vec![RAN.into()], no_display),
+        (
+            "xauth_from_home",
+            &[("DISPLAY", ":1"), ("HOME", "/somewhere/else")],
+            &["/tmp/gui"],
+            vec![RAN.into(), "env XAUTHORITY=/somewhere/else/.Xauthority\n".into()],
+            &[],
+        ),
+        (
+            "xauth_from_passwd",
+            &[("DISPLAY", ":1")],
+            &["/tmp/gui"],
+            vec![RAN.into(), "env XAUTHORITY=/home/alice/.Xauthority\n".into()],
+            &[],
+        ),
+        ("xauth_suspicious", &[("XAUTHORITY", "/tmp/%s")], &["/tmp/gui"], vec![suspicious("XAUTHORITY")], &[RAN]),
+        ("display_suspicious", &[("DISPLAY", "../x")], &["/tmp/gui"], vec![suspicious("DISPLAY")], &[RAN]),
+        (
+            "home_slash_only",
+            &[("DISPLAY", ":1"), ("HOME", "/")],
+            &["/tmp/gui"],
+            vec![RAN.into(), "env XAUTHORITY=/.Xauthority\n".into()],
+            &[],
+        ),
     ] {
-        let mut c = pk(name, NONE, "", args);
-        for (k, v) in vars {
-            c = c.env(k, v);
+        let exports: Vec<String> = vars.iter().map(|(k, v)| format!("{k}='{v}'")).collect();
+        let c = pk_pre(name, NONE, "", &format!("export {}", exports.join(" ")), args);
+        // The terminal ends its lines with "\r\n".
+        let text = String::from_utf8_lossy(&check(c).stdout).replace("\r\n", "\n");
+        for w in wants.iter().map(String::as_str).chain(["[pkexec "]) {
+            assert!(text.contains(w), "{name}: no {w:?} in the terminal's output:\n{text}");
         }
-        expect(c, &["[pkexec "]);
+        for u in unwanted {
+            assert!(!text.contains(u), "{name}: {u:?} in the terminal's output:\n{text}");
+        }
     }
     // An /etc/shells pkexec can't read (the host's gshadow: not even ns-root may).
     let c = pk_with("shells_unreadable", NONE, "", "mount --bind /etc/gshadow /etc/shells", "pkexec", &["/tmp/free"]);
@@ -474,12 +533,13 @@ fn authentication() {
         "no_polkitd",
         NONE,
         "",
-        &format!("mount --bind /bin/true {}", polkitd.display()),
+        &format!("touch {NO_POLKITD}; mount --bind /bin/true {}", polkitd.display()),
         "pkexec",
         &["/tmp/free"],
     );
     expect(c, &["[pkexec 127]"]);
-    let c = pk_with("no_bus", NONE, "", "mount --bind /bin/true /usr/bin/dbus-daemon", "pkexec", &["/tmp/free"]);
+    let no_bus = format!("touch {NO_POLKITD}; mount --bind /bin/true /usr/bin/dbus-daemon");
+    let c = pk_with("no_bus", NONE, "", &no_bus, "pkexec", &["/tmp/free"]);
     expect(c, &["[pkexec 127]"]);
 }
 

@@ -339,10 +339,13 @@ fn direct_crashes() {
 fn direct_no_bus() {
     // No polkitd: the helper authenticates, then can't tell anyone.
     let c = direct("no_polkitd", s("return 0\n"), ALICE, &[], HELPER, &["root"], b"cookie\n");
-    let setup = c.setup.replace(" --no-debug >/tmp/polkitd.log 2>&1 &", " --version >/dev/null 2>&1");
-    check(Case { setup, ..c });
+    let polkitd = references().join("polkit/build/src/polkitbackend/polkitd");
+    let start = format!("env -u LD_PRELOAD {} >/tmp/polkitd.log 2>&1 &", polkitd.display());
+    let setup = replaced(&c.setup, &start, &format!("touch {NO_POLKITD}"));
+    let o = check(Case { setup, ..c });
+    assert!(!o.syslog_str().contains("Started polkitd"), "no_polkitd: polkitd ran:\n{}", o.syslog_str());
     let c = direct("no_bus", s("return 0\n"), ALICE, &[], HELPER, &["root"], b"cookie\n");
-    let setup = c.setup.replace("env -u LD_PRELOAD dbus-daemon", "true");
+    let setup = replaced(&c.setup, "env -u LD_PRELOAD dbus-daemon", &format!("touch {NO_POLKITD}; true"));
     check(Case { setup, ..c });
 }
 

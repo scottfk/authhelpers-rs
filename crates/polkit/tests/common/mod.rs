@@ -155,9 +155,14 @@ pub fn blank_times(d: &mut Vec<u8>) {
 /// The environment around `c`: the files, the private bus and polkitd, with
 /// `passwd` for `/etc/passwd`, `actions` for the test actions, `install` to put
 /// the programs in place (`$PROG` is the one under test), and `extra` run before
-/// the bus starts (more mounts, a socket activator). With scripted PAM, the
+/// the bus starts (more mounts, a socket activator). The setup fails if polkitd
+/// doesn't take its bus name, unless `extra` creates [`NO_POLKITD`] first (for a
+/// case without polkitd or a bus). With scripted PAM, the
 /// `polkit-1` service plays `/tmp/auth.script`, `/tmp/acct.script` and (for
 /// sessions) `/tmp/session.script`, empty unless the case writes it.
+/// Created by a case's `extra` that leaves polkitd or the bus out on purpose.
+pub const NO_POLKITD: &str = "/tmp/.no-polkitd";
+
 pub fn base(mut c: Case, pam: Pam, passwd: &str, actions: &str, install: &str, extra: &str) -> Case {
     let polkitd = references().join("polkit/build/src/polkitbackend/polkitd");
     let rules = std::fs::read(references().join("polkit/build/src/polkitbackend/50-default.rules")).unwrap();
@@ -218,9 +223,18 @@ pub fn base(mut c: Case, pam: Pam, passwd: &str, actions: &str, install: &str, e
          env -u LD_PRELOAD {} >/tmp/polkitd.log 2>&1 &\n\
          i=0; until dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus \
            org.freedesktop.DBus.NameHasOwner string:org.freedesktop.PolicyKit1 2>/dev/null | grep -q 'boolean true'; \
-           do i=$((i+1)); [ $i -gt 200 ] && break; sleep 0.05; done",
+           do [ -e {NO_POLKITD} ] && break; i=$((i+1)); [ $i -gt 200 ] && break; sleep 0.05; done\n\
+         [ -e {NO_POLKITD} ] || [ $i -le 200 ] || {{ echo 'difftest: polkitd never took its bus name' >&2; exit 1; }}",
         polkitd.display()
     ))
+}
+
+/// `s` with `from` replaced by `to`, where `from` must be there: a case that edits
+/// its setup this way fails if the setup changes under it, rather than going on
+/// unedited.
+pub fn replaced(s: &str, from: &str, to: &str) -> String {
+    assert!(s.contains(from), "{from:?} isn't in:\n{s}");
+    s.replace(from, to)
 }
 
 pub fn pkg_config(pkg: &str) -> Vec<&'static str> {
