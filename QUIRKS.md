@@ -103,6 +103,11 @@ that pins it down. Fixing one is a deliberate change of its own (see CONTRIBUTIN
   `XAUTHORITY` unset, a GUI program gets `$HOME/.Xauthority` from the caller's
   environment, unchecked (`HOME=/` gives `/.Xauthority`). Test: `environment`
   (`xauth_from_home`, `home_slash_only`).
+- **No actions at all crash pkexec** (low; `find_action_for_path()`): when
+  polkitd's `EnumerateActions` returns an empty list, libpolkit returns NULL
+  without an error, and the warning reads `error->message` through the NULL:
+  pkexec dies of SIGSEGV. Only a broken or impostor polkitd can do it. Test:
+  `odd_polkitd` (`odd_enum_empty`).
 - **A polkitd reply of the wrong type hangs pkexec** (low; libpolkit-gobject-1's
   synchronous calls): if `EnumerateActions` or `CheckAuthorization` answers with
   the wrong signature, pkexec waits for ever (the caller can still kill it, as

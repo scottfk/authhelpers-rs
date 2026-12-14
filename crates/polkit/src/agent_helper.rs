@@ -260,8 +260,7 @@ fn authenticate(
         }
         if authed.is_null() {
             // C's strcmp() reads through the NULL.
-            libc::signal(libc::SIGSEGV, libc::SIG_DFL);
-            libc::raise(libc::SIGSEGV);
+            sys::segfault();
         }
         let authed = CStr::from_ptr(authed.cast());
         if authed != user {
