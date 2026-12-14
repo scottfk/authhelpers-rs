@@ -12,7 +12,9 @@
 //!   the paths a program sees are the same on both sides;
 //! - `/dev/pts` is a new devpts instance, so ptys are numbered from 0;
 //! - the files the case gives are written to its directory first, and its setup
-//!   script (with `/bin/sh`) binds them where they belong and sets their owners;
+//!   script (with `/bin/sh -e`) binds them where they belong and sets their
+//!   owners; if any of it fails, the run exits [`SETUP_FAILED`] and the case
+//!   fails;
 //! - `tests/tools/fakeclock.c` is preloaded: `gettimeofday()` is a fixed sequence,
 //!   `time()` its second, and `sleep()` returns at once, noting the call in
 //!   `/tmp/clock.log`.
@@ -40,6 +42,13 @@ use std::time::{Duration, Instant};
 
 /// How long a run may take before it's killed and the case fails.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The status a run exits with when its setup script failed.
+pub const SETUP_FAILED: i32 = 97;
+
+/// The status the test tools (`ttyrun`, `runpty`, `rawexec`) exit with when they
+/// themselves failed.
+pub const TOOL_FAILED: i32 = 125;
 
 /// Which implementation a run is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,15 +281,19 @@ pub fn run(case: &Case, imp: Imp) -> Outcome {
         s.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         s
     });
+    // The setup runs in a shell of its own, with -e: a command that fails ends
+    // it, and the run (-e is ignored in a function or a subshell that's part of
+    // an `||`, so the shell is a separate process).
+    std::fs::write(dir.join(".difftest-setup"), &case.setup).unwrap();
     let script = format!(
         "mount --bind \"$CASE\" /tmp\n\
          mount -t devpts -o newinstance,ptmxmode=0666,mode=0620,gid=5 devpts /dev/pts\n\
          mount --bind /dev/pts/ptmx /dev/ptmx\n\
-         {}{}\n\
+         {}\
+         /bin/sh -e /tmp/.difftest-setup || {{ echo \"difftest: setup failed ($?)\" >&2; exit {SETUP_FAILED}; }}\n\
          \"$@\"\n\
          exit $?\n",
         if case.syslog { "mount --bind /tmp/log /dev/log\n" } else { "" },
-        case.setup
     );
     let mut cmd = Command::new("unshare");
     cmd.args([
@@ -433,6 +446,19 @@ pub fn first_diff(a: &[u8], b: &[u8]) -> String {
 pub fn check(case: Case) -> Outcome {
     let c = run(&case, Imp::C);
     let r = run(&case, Imp::Rust);
+    // A broken setup or test tool fails both sides alike: that proves nothing.
+    for (o, imp) in [(&c, Imp::C), (&r, Imp::Rust)] {
+        for (code, what) in [(SETUP_FAILED, "the case's setup failed"), (TOOL_FAILED, "a test tool failed")] {
+            assert!(
+                o.status != format!("exit {code}"),
+                "{} ({}): {what}\n--- stdout\n{}\n--- stderr\n{}",
+                case.name,
+                imp.tag(),
+                String::from_utf8_lossy(&o.stdout),
+                o.stderr_str()
+            );
+        }
+    }
     assert_eq!(c.status, r.status, "{}: exit status (C stderr: {})", case.name, c.stderr_str());
     let both = |a: &[u8], b: &[u8]| {
         if a.len() + b.len() < 16384 {
